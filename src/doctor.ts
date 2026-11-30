@@ -390,15 +390,17 @@ export function inboxBacklog(sc: { dataRoot?: string }, now = Date.now()): Check
   const days = Math.max(1, Number(process.env.DIA_INBOX_DAYS || 7));
   const limit = days * 24 * 3600 * 1000;
   const stale: { name: string; age: number }[] = [];
+  let files = 0;
   for (const f of names) {
     try {
       const st = statSync(join(dir, f));
       if (!st.isFile()) continue;
+      files++;
       const age = now - st.mtimeMs;
       if (age > limit) stale.push({ name: f, age });
     } catch { /* 单个文件读不到就跳过 */ }
   }
-  if (!stale.length) return { name: "", status: "ok", detail: `${names.length} 个文件，无超过 ${days} 天的积压` };
+  if (!stale.length) return { name: "", status: "ok", detail: `${files} 个文件，无超过 ${days} 天的积压` };
   stale.sort((a, b) => b.age - a.age);
   const shown = stale.slice(0, 3).map((x) => `${x.name}（${Math.floor(x.age / 86400000)} 天）`);
   const more = stale.length > shown.length ? ` 等 ${stale.length} 份` : "";

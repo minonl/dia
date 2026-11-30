@@ -14,6 +14,11 @@ on:
     types: [published]
   workflow_dispatch:
 
+# 发布不能并行：cancel-in-progress 关掉，宁可排队也不把进行中的发布掐断。
+concurrency:
+  group: publish-${{ github.event.release.tag_name || github.ref }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
   id-token: write # OIDC：npm 用它签发短时凭据

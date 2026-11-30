@@ -148,4 +148,14 @@ describe("claim 过期", () => {
     expect(c.status).toBe("ok");
   });
 
+
+  test("子目录不计入文件数（processed/ 这类归档目录不该算积压）", () => {
+    const inbox = join(tmp, "inbox");
+    mkdirSync(join(inbox, "processed-20261130"), { recursive: true });
+    writeFileSync(join(inbox, "fresh.md"), "x");
+    const c = inboxBacklog({ dataRoot: tmp })!;
+    expect(c.status).toBe("ok");
+    expect(c.detail).toContain("1 个文件");
+  });
+
 });

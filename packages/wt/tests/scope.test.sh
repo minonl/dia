@@ -26,7 +26,8 @@ S="$(scope_of "$TD/repoA")"
 check "gitRepo" "$(jq_get "$S" gitRepo)" "True"
 check "mainCheckout" "$(jq_get "$S" mainCheckout)" "True"
 check "sibling 派生" "$(jq_get "$S" siblingWorktreeGlob)" "$TD/repoA-worktree--*"
-check "writable 条目数" "$(python3 -c "import json;print(len(json.load(open('$S'))['writable']))")" "2"
+check "writable 条目数（不再含兄弟通配）" "$(python3 -c "import json;print(len(json.load(open('$S'))['writable']))")" "1"
+check "writable 不含通配" "$(python3 -c "import json;print(any('*' in w for w in json.load(open('$S'))['writable']))")" "False"
 
 echo "== 2. 非 git 目录 ⇒ **不派生**（关键回归：不会串到兄弟目录）=="
 mkdir -p "$TD/plain/sub"
@@ -43,6 +44,15 @@ S="$(scope_of "$TD/repoA-worktree--t1")"
 check "repo 归到主仓" "$(jq_get "$S" repo)" "$TD/repoA"
 check "active 是 worktree" "$(jq_get "$S" active)" "$TD/repoA-worktree--t1"
 check "mainCheckout=false" "$(jq_get "$S" mainCheckout)" "False"
+
+echo "== 3b. worktree scope 的 writable 只含自身（事故复盘）=="
+S="$(scope_of "$TD/repoA-worktree--t1")"
+check "writable 含 active" "$(python3 -c "import json;d=json.load(open('$S'));print(d['active'] in d['writable'])")" "True"
+check "writable 不含通配" "$(python3 -c "import json;print(any('*' in w for w in json.load(open('$S'))['writable']))")" "False"
+
+echo "== 3c. session 从环境写入 =="
+OPENCODE_SESSION_ID=ses_test123 bash "$WT" scope "$TD/repoA" --feature demo >/dev/null
+check "session=env" "$(jq_get "$(scope_of "$TD/repoA")" session)" "ses_test123"
 
 echo "== 4. --show 按 cwd 打印适用声明 =="
 # ⚠️ 2026-10-16 起 --show 按 **cwd** 选适用作用域 ⇒ 必须在被覆盖的目录里跑

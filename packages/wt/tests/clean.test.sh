@@ -121,6 +121,29 @@ rc="$(run clean "$R" r1)"
 see '远端分支仍在' && ok '远端存在：明确提示' || { bad '远端存在：未提示'; out; }
 see 'push origin --delete' && ok '远端存在：给了删除命令' || { bad '远端存在：缺命令'; out; }
 
+
+echo '== ⑨ 归属守卫：别的会话的 worktree 默认拒绝（2026-11-30 事故）=='
+R="$TD/r-owner"; mkdir -p "$R"; mkrepo "$R"
+mkwt "$R" o1 'review/owned'
+# 模拟「另一个会话」写的 scope
+bash "$WT" scope "$TD/r-owner-worktree--o1" --feature o1 --session ses_other >/dev/null 2>&1
+rc="$(OPENCODE_SESSION_ID=ses_me bash "$WT" clean "$R" o1 >"$TD/out.txt" 2>&1; echo $?)"
+[ "$rc" = 1 ] && ok '别的会话：拒绝（rc=1）' || { bad "别的会话：应拒绝（rc=${rc}）"; out; }
+[ -d "$TD/r-owner-worktree--o1" ] && ok '别的会话：worktree 未删' || bad '别的会话：worktree 被删了'
+see '属于另一个会话' && ok '别的会话：提示归属' || { bad '别的会话：未提示归属'; out; }
+rc="$(OPENCODE_SESSION_ID=ses_me bash "$WT" clean "$R" o1 --force-other >"$TD/out.txt" 2>&1; echo $?)"
+[ "$rc" = 0 ] && ok '--force-other：允许清理' || { bad "--force-other 应允许（rc=${rc}）"; out; }
+
+echo '== ⑩ 无归属 / 同会话 → 不拦 =='
+R="$TD/r-noscope"; mkdir -p "$R"; mkrepo "$R"; mkwt "$R" n1 'review/noowner'
+rc="$(OPENCODE_SESSION_ID=ses_me bash "$WT" clean "$R" n1 >"$TD/out.txt" 2>&1; echo $?)"
+[ "$rc" = 0 ] && ok '无 scope：不拦' || { bad "无 scope 应放行（rc=${rc}）"; out; }
+
+R="$TD/r-same"; mkdir -p "$R"; mkrepo "$R"; mkwt "$R" s1 'review/same'
+bash "$WT" scope "$TD/r-same-worktree--s1" --feature s1 --session ses_me >/dev/null 2>&1
+rc="$(OPENCODE_SESSION_ID=ses_me bash "$WT" clean "$R" s1 >"$TD/out.txt" 2>&1; echo $?)"
+[ "$rc" = 0 ] && ok '同会话：放行' || { bad "同会话应放行（rc=${rc}）"; out; }
+
 echo
 printf '结果：%d 通过，%d 失败\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

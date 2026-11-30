@@ -6,6 +6,16 @@
 
 （暂无）
 
+## 0.3.1 — 2026-11-30
+
+### fix(doctor): claim 过期检查按 id 折叠事件流
+
+- 台账是 `define` + 多次 `transition` 的事件流。原实现逐行判定，导致 define 里的旧 `review_by` 永远算一次过期
+  （真机：yan 已把 C-09/C-10 顺延到 2026-12-15、C-02 标 retired，`dia doctor` 仍报 3 条过期）。
+- 改为按 `id` 折叠：`state` 取最后一次 transition（`retired` / `void` / `dropped` / `superseded` 跳过），
+  `review_by` 取最后一次出现的值（transition 未带则沿用上一次）。
+- 测试：`tests/doctor-backlog.test.ts` 新增 3 条折叠用例。
+
 ## 0.3.0 — 2026-11-30
 
 ### feat(msg): 正文即焚（burn）——正文不再常驻，元数据留作审计

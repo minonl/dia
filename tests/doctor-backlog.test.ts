@@ -117,4 +117,35 @@ describe("claim 过期", () => {
     expect(c.detail).not.toContain("SNAP");
   });
 
+
+  test("事件流折叠：define 旧日期 + transition 顺延 → 取新日期", () => {
+    mkdirSync(join(tmp, "core", "knowledge", "ledger"), { recursive: true });
+    writeFileSync(ledgerOf(), [
+      JSON.stringify({ op: "define", id: "C-09", review: { review_by: "2026-11-15" } }),
+      JSON.stringify({ op: "transition", id: "C-09", to: "active", review: { review_by: "2026-12-15" } }),
+    ].join("\n") + "\n");
+    const c = claimsExpired({ dir: tmp }, new Date("2026-11-30T00:00:00Z"))!;
+    expect(c.status).toBe("ok");
+  });
+
+  test("事件流折叠：retired 的 claim 不再计过期", () => {
+    mkdirSync(join(tmp, "core", "knowledge", "ledger"), { recursive: true });
+    writeFileSync(ledgerOf(), [
+      JSON.stringify({ op: "define", id: "C-02", review: { review_by: "2026-11-15" } }),
+      JSON.stringify({ op: "transition", id: "C-02", to: "retired" }),
+    ].join("\n") + "\n");
+    const c = claimsExpired({ dir: tmp }, new Date("2026-11-30T00:00:00Z"))!;
+    expect(c.status).toBe("ok");
+  });
+
+  test("事件流折叠：transition 不带 review 时沿用上一次的日期", () => {
+    mkdirSync(join(tmp, "core", "knowledge", "ledger"), { recursive: true });
+    writeFileSync(ledgerOf(), [
+      JSON.stringify({ op: "define", id: "C-10", review: { review_by: "2026-12-15" } }),
+      JSON.stringify({ op: "transition", id: "C-10", to: "active" }),
+    ].join("\n") + "\n");
+    const c = claimsExpired({ dir: tmp }, new Date("2026-11-30T00:00:00Z"))!;
+    expect(c.status).toBe("ok");
+  });
+
 });

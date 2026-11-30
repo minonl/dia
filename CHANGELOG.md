@@ -4,6 +4,13 @@
 
 ## Unreleased
 
+### feat(msg): 正文即焚（burn）——正文不再常驻，元数据留作审计
+
+- `ack` 成功后清空正文（`burn_reason=acked`）；超时升级时清空（`timeout`）；投递不可达时清空（`undeliverable`）。
+- 焚后消息保留 `burned_at` / `burn_reason` / `body_sha256`（焚前哈希）/ `body_bytes`（原长度），其余字段原样。
+- `dia msg burn [--closed] [--dry-run|--apply]`：兜底批量焚终态（acked/replied/closed/escalated）消息，默认 dry-run，**不自动跑**。
+- 不加密、不加依赖、不改 schema 版本；老消息（无新字段）读写不受影响。
+
 ### fix(wt): worktree 归属守卫（2026-11-30 误删事故）
 
 - `dia wt scope` 写入 `session`（默认取 `OPENCODE_SESSION_ID` / `DIA_SESSION`）

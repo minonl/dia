@@ -800,6 +800,7 @@ async function msgCli(argv: string[]): Promise<number> {
   dia msg trace <id> [--json] | dia msg stats [--since 7d] | dia msg seen <id…>
   dia msg migrate [--dry-run|--apply]   # 旧 ~/.dia/msg → ~/.dia/collab/inbox（默认只报告）
   dia msg analyze-storage [--json]      # 只读体检：v1 残留 / v2 现状 / 事件流健康度
+  dia msg burn [--closed] [--dry-run|--apply]   # 正文即焚：终态消息的 body 批量清掉（默认 dry-run）
   dia msg upkeep | dia msg retry | dia msg escalate --due | dia msg dsh [install|check]
 
   （v1 的 <agent> 名投递已下线：needs-info / stuck / thread / agents / delivered 见 --help 里的替代命令）`);
@@ -920,6 +921,15 @@ async function msgCli(argv: string[]): Promise<number> {
     }
     out(`events ${a.events.dir}  files=${a.events.files}  lines=${a.events.lines}  坏行=${a.events.bad_lines}  月份=${a.events.first_month ?? "-"}..${a.events.last_month ?? "-"}`);
     for (const v of a.verdict) out(`  · ${v}`);
+    return 0;
+  }
+  if (sub === "burn") {
+    // 兜底：把已终态且还没焚的消息正文批量焚掉（默认 dry-run；--apply 才写盘；不会自动跑）
+    if (has(args, "--apply") && has(args, "--dry-run")) { err("E_USAGE: --dry-run 与 --apply 只能给一个"); return 2; }
+    const r = collab.burnTerminal({ closedOnly: has(args, "--closed"), apply: has(args, "--apply") });
+    if (asJson) { out(JSON.stringify(r, null, 1)); return 0; }
+    out(`${r.dry_run ? "dry-run（未写盘；加 --apply 执行）" : "已焚"}：扫描 ${r.scanned} 条，候选 ${r.candidates.length}，已焚 ${r.burned}，无正文跳过 ${r.no_body}`);
+    for (const c of r.candidates) out(`  ${c.id}\t${c.session}\t${c.state}\t${c.body_bytes ?? 0}B`);
     return 0;
   }
 
@@ -1223,6 +1233,9 @@ async function collabCli(argv: string[]): Promise<number> {
       for (const c of held) out(`  ⚠ claim: ${c.path} 由 ${c.holder} 持有（${c.reason || "no reason"}）`);
     }
     const body = collab.bodyOf(m);
+    if (m.burned_at) {
+      out(`  🔥 正文已焚（${m.burn_reason || "?"}，${m.burned_at}）sha256=${(m.body_sha256 || "").slice(0, 12) || "-"} 原长=${m.body_bytes ?? 0}B`);
+    }
     if (body) {
       const max = 4000;
       const shown = body.length > max ? `${body.slice(0, max)}\n  …（正文 ${body.length} 字符，完整看 dia show ${m.id}）` : body;

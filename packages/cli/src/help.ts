@@ -281,6 +281,7 @@ usage:
   dia msg trace <id> | stats [--since 7d] | seen <id…> | upkeep | retry | escalate --due | dsh [install|check]
   dia msg migrate [--dry-run|--apply]   # 旧 ~/.dia/msg 一次性导入 v2（默认只报告）
   dia msg analyze-storage [--json]      # 只读体检（v1 残留/v2 现状/事件流健康度）
+  dia msg burn [--closed] [--dry-run|--apply]   # 正文即焚：终态消息的 body 批量清掉（默认 dry-run，不自动跑）
   dia agents list|register|unregister|discover
   dia task add|list|link|plan|split|status|done [--owner S] [--depends a,b] [--touches p1,p2] [--prio P1] [--start D] [--due D] [--progress 0-100]
   dia task split <id> --into "切片A,切片B" [--slice 切片A] [--role R] [--judge J] [--touches p] [--force]
@@ -314,6 +315,7 @@ usage:
   dia msg trace <id> [--json] | dia msg stats [--since 7d] | dia msg seen <id…>
   dia msg migrate [--dry-run|--apply]   # 旧 ~/.dia/msg → ~/.dia/collab/inbox（默认只报告）
   dia msg analyze-storage [--json]      # 只读体检：v1 残留 / v2 现状 / 事件流健康度
+  dia msg burn [--closed] [--dry-run|--apply]   # 正文即焚：终态消息的 body 批量清掉（默认 dry-run）
   dia msg upkeep | dia msg retry | dia msg escalate --due | dia msg dsh [install|check]
 
   （v1 的 <agent> 名投递已下线：needs-info / stuck / thread / agents / delivered 见 --help 里的替代命令）`,
@@ -478,6 +480,8 @@ usage:
     `用法: dia msg dsh [install|check] [--profile P] [--dry-run]   # 装配/检查 dsh 收件箱插件`,
   "msg migrate":
     `用法: dia msg migrate [--dry-run|--apply]   # 旧 ~/.dia/msg → ~/.dia/collab/inbox（默认只报告）`,
+  "msg burn":
+    `用法: dia msg burn [--closed] [--dry-run|--apply] [--json]   # 正文即焚：已终态（acked/replied/closed/escalated）消息清掉 body（默认 dry-run）`,
   "msg analyze-storage":
     `用法: dia msg analyze-storage [--json]   # 只读体检：v1 残留 / v2 现状 / 事件流健康度`,
   "persona add":

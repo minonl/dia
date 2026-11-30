@@ -140,6 +140,7 @@ rm -rf ~/.dia
 | `msg` | `dia msg trace <id> | stats [--since 7d] | seen <id…> | upkeep | retry | escalate --due | dsh [install|check]` |  |
 | `msg` | `dia msg migrate [--dry-run|--apply]` | 旧 ~/.dia/msg 一次性导入 v2（默认只报告） |
 | `msg` | `dia msg analyze-storage [--json]` | 只读体检（v1 残留/v2 现状/事件流健康度） |
+| `msg` | `dia msg burn [--closed] [--dry-run|--apply]` | 正文即焚：终态消息的 body 批量清掉（默认 dry-run，不自动跑） |
 | `agents` | `dia agents list|register|unregister|discover` |  |
 | `task` | `dia task add|list|link|plan|split|status|done [--owner S] [--depends a,b] [--touches p1,p2] [--prio P1] [--start D] [--due D] [--progress 0-100]` |  |
 | `task` | `dia task split <id> --into "切片A,切片B" [--slice 切片A] [--role R] [--judge J] [--touches p] [--force]` |  |

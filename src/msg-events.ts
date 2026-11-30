@@ -25,6 +25,8 @@ export interface MsgEvent {
   attempt?: number;
   error_code?: string;
   latency_ms?: number;
+  /** 汇总事件的补充说明（如 `scanned=822 burned=606`）；逐消息事件不写 */
+  note?: string;
   pid?: number;
 }
 
@@ -67,6 +69,7 @@ export function timeline(id: string): TraceRow[] {
       e.error_code ? `error=${e.error_code}` : "",
       e.latency_ms !== undefined ? `latency=${e.latency_ms}ms` : "",
       e.to_state ? `state=${e.to_state}` : "",
+      e.note ? e.note : "",
     ].filter(Boolean).join(" ");
     rows.push({ ts: e.ts, event: e.event, detail: detail || undefined, delta_ms: prev === null ? 0 : Math.max(0, t - prev) });
     prev = t;

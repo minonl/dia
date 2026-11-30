@@ -800,7 +800,7 @@ async function msgCli(argv: string[]): Promise<number> {
   dia msg trace <id> [--json] | dia msg stats [--since 7d] | dia msg seen <id…>
   dia msg migrate [--dry-run|--apply]   # 旧 ~/.dia/msg → ~/.dia/collab/inbox（默认只报告）
   dia msg analyze-storage [--json]      # 只读体检：v1 残留 / v2 现状 / 事件流健康度
-  dia msg burn [--closed] [--dry-run|--apply]   # 正文即焚：终态消息的 body 批量清掉（默认 dry-run）
+  dia msg burn [--closed] [--dry-run|--apply]   # 正文即焚：终态消息的 body 批量清掉（日常由 upkeep 自动清；这里手动兜底，默认 dry-run）
   dia msg upkeep | dia msg retry | dia msg escalate --due | dia msg dsh [install|check]
 
   （v1 的 <agent> 名投递已下线：needs-info / stuck / thread / agents / delivered 见 --help 里的替代命令）`);
@@ -815,7 +815,7 @@ async function msgCli(argv: string[]): Promise<number> {
   if (sub === "upkeep") {
     const r = collab.upkeep();
     if (asJson) { out(JSON.stringify(r, null, 1)); return 0; }
-    out(`retried=${r.retried.length}  escalated=${r.escalated.length}`);
+    out(`retried=${r.retried.length}  escalated=${r.escalated.length}  swept=${r.swept.burned}/${r.swept.scanned}`);
     for (const x of r.retried) out(`  retry ${x.id} notified=${x.channel}${x.reason ? `(${x.reason})` : ""}`);
     for (const x of r.escalated) out(`  escalate ${x.id} age=${Math.round(x.age_ms / 60000)}min`);
     return 0;
@@ -1280,6 +1280,8 @@ async function collabCli(argv: string[]): Promise<number> {
       // enable 顺手跑一次 tick：board.interval_s 立即对齐 job（否则要等下一个调度周期，doctor 会先报「不一致」）
       if (sub === "enable" && !jobWarn) {
         try { observer.observe({}); } catch (e: any) { err(`warn: 观察器首刷失败（${e?.message || e}）；稍后 dia collab observe`); }
+        // 顺手清一次终态正文（幂等）：重启后不用等第一个 300s 周期，遗留的危险品当场收掉
+        try { collab.sweepBurn(); } catch (e: any) { err(`warn: 终态正文清扫失败（${e?.message || e}）；稍后 dia msg burn --apply`); }
       }
       if (sub === "disable" && !personaId) observer.removeJob();
       out(asJson ? JSON.stringify({ ...c, removed, kit: kitInfo, job: jobWarn ? { ok: false, reason: jobWarn } : { ok: true } }, null, 1)

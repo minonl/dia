@@ -65,6 +65,17 @@ export function fact(e: TraceFact): void {
   } catch { /* 日志失败不影响业务 */ }
 }
 
+/** 汇总事件（批量/清扫）：**唯一**把 note 写进事件流的入口（逐消息事件仍不带 note，保持行短）。
+ *  一次清扫只调一次 —— 调用方负责保证不逐条刷屏。 */
+export function sweep(e: { event: string; note: string; actor?: string }): void {
+  try {
+    events.log({ event: e.event, msg_id: "-", actor: e.actor ?? "sweep", note: e.note });
+  } catch { /* events.log 已静默；双保险 */ }
+  try {
+    alog.info(`event=${e.event}`, { actor: e.actor ?? "sweep", note: e.note });
+  } catch { /* 日志失败不影响业务 */ }
+}
+
 /** 纯日志（不进事件流）：细节快照、分支原因、大小、优先级依据等。 */
 export interface DetailFields { [k: string]: unknown }
 

@@ -19,7 +19,7 @@ export type State = "pending" | "delivered" | "acked" | "replied" | "needs_info"
 export type CloseReason = "done" | "dropped" | "duplicate" | "escalated" | "no-follow-on";
 
 /** 正文即焚的原因（只记「为什么可以不要正文了」，不记录任何正文内容）。 */
-export const BURN_REASONS = ["acked", "timeout", "undeliverable"] as const;
+export const BURN_REASONS = ["acked", "replied", "closed", "timeout", "undeliverable"] as const;
 export type BurnReason = typeof BURN_REASONS[number];
 
 const KINDS: Kind[] = ["question", "handoff", "notify", "reply"];
@@ -723,7 +723,7 @@ export interface BurnSweepResult {
 
 /** 兜底批量焚：只收「已终态（acked/replied/closed/escalated）且还没焚」的消息。默认 dry-run 只报告。
  *  · escalated 也收：升级时就该焚（burn_reason=timeout），批量是给「上线前就 escalated 的历史消息」补焚；
- *  · ⚠️ 不会自动跑：只能由 `dia msg burn` 显式调用（--apply 才写盘）。 */
+ *  · 正常路径由 upkeep()/collab enable 自动跑（apply=true）；`dia msg burn --apply` 只是手动兜底。 */
 export function burnTerminal(opts: { closedOnly?: boolean; apply?: boolean } = {}): BurnSweepResult {
   const want = new Set<State>(opts.closedOnly ? ["closed"] : ["acked", "replied", "closed", "escalated"]);
   const res: BurnSweepResult = { dry_run: !opts.apply, scanned: 0, candidates: [], burned: 0, no_body: 0 };
@@ -735,11 +735,29 @@ export function burnTerminal(opts: { closedOnly?: boolean; apply?: boolean } = {
       if (msg.burned_at || !want.has(msg.state)) continue;
       if (!(msg.body !== undefined && msg.body !== "") && !msg.body_ref) { res.no_body++; continue; }
       res.candidates.push({ id: msg.id, session: sid, state: msg.state, body_bytes: msg.body_bytes });
-      // 升级过的按 timeout 记（它就是超时升级来的），其余按「已处理完」记 acked
-      if (opts.apply && burnInbox(sid, msg.id, msg.state === "escalated" ? "timeout" : "acked")) res.burned++;
+      // reason 按终态记：升级过的记 timeout（它就是超时升级来的），其余记它自己的终态
+      if (opts.apply && burnInbox(sid, msg.id, terminalBurnReason(msg.state))) res.burned++;
     }
   }
+  // 一次清扫一条汇总事件（不逐条刷屏）：便于事后回答「这批是谁清的」
+  if (opts.apply && res.burned > 0) trace.sweep({ event: "burn.sweep", note: `scanned=${res.scanned} burned=${res.burned}` });
   return res;
+}
+
+/** 终态 → 焚因（escalated 记 timeout；其余记自身状态名）。 */
+function terminalBurnReason(state: State): BurnReason {
+  if (state === "escalated") return "timeout";
+  if (state === "replied") return "replied";
+  if (state === "closed") return "closed";
+  return "acked";
+}
+
+/** 自动清扫（幂等）：焚终态未焚的正文。
+ *  调用方：`upkeep()`（开头 + 结尾）、`dia collab enable`、`dia msg burn --apply`。
+ *  事件由 burnTerminal 落（一次清扫一条，无事可做不落）。 */
+export function sweepBurn(): { scanned: number; burned: number } {
+  const r = burnTerminal({ apply: true });
+  return { scanned: r.scanned, burned: r.burned };
 }
 
 function mutate(sessionId: string, id: string, fn: (m: MessageV2) => void): MessageV2 {
@@ -869,7 +887,9 @@ export function reply(sessionId: string, id: string, body: string, refs?: Record
       trace.snapshot("reply", { id, reply_id: r.id, to: "replied", hops: r.hops, body_bytes: r.body_bytes });
       trace.fact({ event: "replied", msg_id: id, thread_id: m.thread_id, actor: idNorm, from_state: "acked", to_state: "replied", latency_ms: Math.max(0, Date.now() - Date.parse(m.created_at)) });
     });
-    return { reply: r, original };
+    // 正文即焚：已回复 = 原文已经用过（回复里带着结论），正文不必再留。
+    // 注意：burn 要等 mutate 的锁释放后再拿（withLock 不可重入）。
+    return { reply: r, original: burn(idNorm, id, "replied") };
   });
 }
 
@@ -888,7 +908,7 @@ export function close(sessionId: string, id: string, reason: string): MessageV2 
   if (hit.msg.legacy) throw new Error(`E_LEGACY: ${id} 是迁移的旧消息，只读`);
   if (hit.msg.from.session_id !== sid) throw new Error(`E_RECIPIENT: ${id} 不属于 ${sid}`);
   if (!["dropped", "duplicate", "no-follow-on"].includes(why)) throw new Error(`E_USAGE: 发送方只能 --reason dropped|duplicate|no-follow-on（done 由收件人执行）`);
-  return withLock(`msg-${sid}-${id}`, () => {
+  const closed = withLock(`msg-${sid}-${id}`, () => {
     const cur = readJson<MessageV2>(hit.path);
     if (!cur) throw new Error(`E_NOT_FOUND: ${id}`);
     if (cur.state === "closed") return cur;
@@ -902,10 +922,13 @@ export function close(sessionId: string, id: string, reason: string): MessageV2 
     trace.fact({ event: "closed", msg_id: id, thread_id: cur.thread_id, actor: sid, from_state: fromState, to_state: "closed", error_code: why });
     return cur;
   });
+  // 正文即焚：关闭 = 这条到此为止，正文不再需要（同上，锁释放后再焚）。
+  // ⚠️ 焚要用**收件人**的收件箱 id（消息文件在 to 那边），不是调用者（发送方）自己的 id。
+  return burn(closed.to.session_id, id, "closed");
 }
 
 function closeAsRecipient(sessionId: string, id: string, why: CloseReason): MessageV2 {
-  return mutate(sessionId, id, (m) => {
+  const closed = mutate(sessionId, id, (m) => {
     if (m.state === "closed") {
       if (m.closure_reason === why) return;
       throw new Error(`E_STATE: ${id} 已关闭（${m.closure_reason}），不能改成 ${why}`);
@@ -918,6 +941,7 @@ function closeAsRecipient(sessionId: string, id: string, why: CloseReason): Mess
     trace.snapshot("close.recipient", { id, reason: why, from: fromState, to: "closed" });
     trace.fact({ event: "closed", msg_id: id, thread_id: m.thread_id, actor: normalizeSessionId(sessionId), from_state: fromState, to_state: "closed", error_code: why });
   });
+  return burn(closed.to.session_id, id, "closed");
 }
 
 export interface StatsOptions {
@@ -1059,40 +1083,30 @@ export function escalateDue(opts: { now?: Date; ackTtlMs?: number; ttlMs?: numbe
 }
 
 /** 到期重投：只挑「还没注入成功、未终态、过了 next_retry_at、attempts<3」的消息。
- *  判定**不可投递**（重试预算耗尽 / 目标会话记录不存在且过了宽限期）⇒ 正文即焚（undeliverable），
- *  不再留给下一轮：正文已经没机会被读到了，留着只是危险品。 */
+ *  **正文只在会话记录根本不存在时才判死**（undeliverable）：有记录 = 进程可能重启后回来读，
+ *  即便 transport 一直失败也不焚 —— 这类由 TTL 升级（burn_reason=timeout）兜底。 */
 export function retryDue(opts: { now?: Date; max?: number } = {}): { id: string; session: string; channel: string; reason?: string }[] {
   const nowMs = (opts.now ?? new Date()).getTime();
   const maxAttempts = opts.max ?? 3;
   const out: { id: string; session: string; channel: string; reason?: string }[] = [];
+  const alive = new Set(listSessions().map((s) => s.session_id));
   for (const rec of listSessions()) {
     const sid = rec.session_id;
     for (const f of listInboxFiles(sid)) {
       const m = readJson<MessageV2>(f);
       if (!m || m.legacy || m.burned_at || TERMINAL.includes(m.state) || m.state === "escalated") continue;
       if (m.injected_at) continue;
-      // 重试预算已经用完还没注入成功 → 判死，焚正文，不再排队
-      if ((m.attempts || 0) >= maxAttempts) {
-        if (burnInbox(sid, m.id, "undeliverable")) out.push({ id: m.id, session: sid, channel: "none", reason: "undeliverable" });
-        continue;
-      }
+      if ((m.attempts || 0) >= maxAttempts) continue;
       const next = m.next_retry_at ? Date.parse(m.next_retry_at) : 0;
       if (next && next > nowMs) continue;
       const r = notify(m);
       out.push({ id: m.id, session: sid, channel: r.notify?.channel || "mailbox-only", reason: r.notify?.reason });
-      // 本轮投递失败且预算刚好用完（transport 一直失败）→ 同样判死并焚正文
-      if (r.notify?.channel === "mailbox-only") {
-        const after = findIn(sid, m.id)?.msg;
-        if (after && !after.burned_at && !after.injected_at && (after.attempts || 0) >= maxAttempts) {
-          burnInbox(sid, m.id, "undeliverable");
-        }
-      }
     }
   }
-  // 目标会话记录不存在（收件箱没人认领）：过了宽限期仍无人认领 ⇒ 无从投递，焚正文。
-  // 宽限期是给「先发消息、会话稍后才启动」留的余地；这里不重投（无人可投），只清危险品。
+  // 目标会话**没有任何记录**（收件箱没人认领）：过了宽限期仍无人认领 ⇒ 无从投递，焚正文。
+  // 宽限期是给「先发消息、会话稍后才启动」留的余地；有记录就一律不焚（重启回来的会话还要读）。
   for (const sid of allSessionsWithInbox()) {
-    if (!SESSION_RE.test(sid) || readSession(sid)) continue;
+    if (!SESSION_RE.test(sid) || alive.has(sid)) continue;
     for (const f of listInboxFiles(sid)) {
       const m = readJson<MessageV2>(f);
       if (!m || m.legacy || m.burned_at || m.injected_at) continue;
@@ -1106,9 +1120,16 @@ export function retryDue(opts: { now?: Date; max?: number } = {}): { id: string;
 }
 
 
-/** 定时维护入口：重投到期消息 + 超时升级（dia job 每 300s 调一次）。 */
-export function upkeep(opts: { now?: Date } = {}): { retried: ReturnType<typeof retryDue>; escalated: ReturnType<typeof escalateDue> } {
+/** 定时维护入口：清扫终态正文 → 重投到期消息 → 超时升级 → 再清扫（把刚产生的终态收掉）。
+ *  `dia job` 每 300s 调一次；开关头的清扫是关键：进程重启后第一轮就把遗留的终态正文清干净，不依赖手动 --apply。 */
+export function upkeep(opts: { now?: Date } = {}): {
+  retried: ReturnType<typeof retryDue>;
+  escalated: ReturnType<typeof escalateDue>;
+  swept: { scanned: number; burned: number };
+} {
+  const head = sweepBurn();          // 开头：清「历史遗留 + 上次没跑完」的终态正文（幂等）
   const retried = retryDue({ now: opts.now });
   const escalated = escalateDue({ now: opts.now });
-  return { retried, escalated };
+  const tail = sweepBurn();          // 结尾：把本轮升级/关闭产生的终态一并收掉
+  return { retried, escalated, swept: { scanned: head.scanned, burned: head.burned + tail.burned } };
 }

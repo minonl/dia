@@ -7,7 +7,7 @@
 //   · `dia msg burn` 是兜底命令，默认 dry-run，--apply 才写盘。
 import { describe, expect, test, beforeEach } from "bun:test";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -140,7 +140,7 @@ describe("正文即焚：超时 / 不可投递", () => {
     expect(t.stdout).toContain("burned");
   });
 
-  test("重试预算耗尽 → burn_reason=undeliverable，且不再进重试队列", () => {
+  test("重试预算耗尽但会话记录还在 → 不焚，也不再进重试队列（等 TTL 升级兜底）", () => {
     session("ses_a");
     seed({ id: "m-dead", sid: "ses_a", body: "投不出去的正文", state: "pending", attempts: 3,
       nextRetryAt: new Date(Date.now() - 1000).toISOString() });
@@ -149,17 +149,11 @@ describe("正文即焚：超时 / 不可投递", () => {
     if (r.status !== 0) console.error(r.stdout, r.stderr);
     expect(r.status).toBe(0);
     const rows = json(r.stdout).retried as any[];
-    expect(rows.some((x) => x.id === "m-dead" && x.reason === "undeliverable")).toBe(true);
-
+    // 预算用完就不再重投；但有会话记录 = 进程可能重启回来读 → 正文必须留着
+    expect(rows.some((x) => x.id === "m-dead")).toBe(false);
     const m = readMsg("ses_a", "m-dead");
-    expect(m.burn_reason).toBe("undeliverable");
-    expect(m.body).toBe("");
-    expect(m.body_sha256).toBe(sha("投不出去的正文"));
-    expect(m.next_retry_at).toBeUndefined();
-
-    // 第二轮不再出现（已焚 + 不在队列）
-    const again = json(run(["retry", "--json"]).stdout).retried as any[];
-    expect(again.some((x) => x.id === "m-dead")).toBe(false);
+    expect(m.body).toBe("投不出去的正文");
+    expect(m.burned_at).toBeUndefined();
   });
 
   test("目标会话不存在（过宽限期）→ burn_reason=undeliverable", () => {
@@ -177,6 +171,108 @@ describe("正文即焚：超时 / 不可投递", () => {
     run(["retry", "--json"]);
     expect(readMsg("ses_late", "m-fresh").body).toBe("刚发的正文");
     expect(readMsg("ses_late", "m-fresh").burned_at).toBeUndefined();
+  });
+
+  test("会话记录存在但进程没起（超过宽限期）→ 不焚", () => {
+    // 记录在 = 可能有重启后的进程回来读，正文必须留着（靠 TTL 升级兜底）
+    session("ses_down");
+    seed({ id: "m-down", sid: "ses_down", body: "等进程回来读", ageMs: 60 * 60_000 });
+    const r = run(["upkeep", "--json"]);
+    expect(r.status).toBe(0);
+    const m = readMsg("ses_down", "m-down");
+    expect(m.body).toBe("等进程回来读");
+    expect(m.burned_at).toBeUndefined();
+  });
+
+  test("完全没有会话记录（超过宽限期）→ 焚 undeliverable", () => {
+    seed({ id: "m-nobody", sid: "ses_nobody", body: "无人认领正文", ageMs: 60 * 60_000 });
+    expect(run(["upkeep", "--json"]).status).toBe(0);
+    const m = readMsg("ses_nobody", "m-nobody");
+    expect(m.burn_reason).toBe("undeliverable");
+    expect(m.body).toBe("");
+    expect(m.body_sha256).toBe(sha("无人认领正文"));
+  });
+});
+
+describe("正常流程自己收尾：reply / close / upkeep", () => {
+  test("reply 成功后原文被焚（state=replied，reason=replied）", () => {
+    session("ses_a"); session("ses_b");
+    const sent = json(run(["send", "--to", "ses_b", "--kind", "question", "--subject", "Q", "--body", "原文正文", "--json"],
+      { DIA_SESSION_ID: "ses_a" }).stdout);
+    const r = run(["reply", sent.id, "--body", "结论", "--json"], { DIA_SESSION_ID: "ses_b" });
+    if (r.status !== 0) console.error(r.stdout, r.stderr);
+    expect(r.status).toBe(0);
+
+    const m = readMsg("ses_b", sent.id);
+    expect(m.state).toBe("replied");
+    expect(m.body).toBe("");
+    expect(m.burn_reason).toBe("replied");
+    expect(m.body_sha256).toBe(sha("原文正文"));
+    expect(m.body_bytes).toBe(Buffer.byteLength("原文正文"));
+    // 回复本身有正文（不受影响）
+    const rep = json(r.stdout).reply;
+    expect(readMsg("ses_a", rep.id).body).toBe("结论");
+  });
+
+  test("close 成功后原文被焚（reason=closed），收件人与发送方两条路径都算", () => {
+    session("ses_a"); session("ses_b");
+    const r1 = json(run(["send", "--to", "ses_b", "--subject", "C1", "--body", "收件人关的正文", "--json"], { DIA_SESSION_ID: "ses_a" }).stdout);
+    expect(run(["close", r1.id, "--reason", "done"], { DIA_SESSION_ID: "ses_b" }).status).toBe(0);
+    const m1 = readMsg("ses_b", r1.id);
+    expect(m1.state).toBe("closed");
+    expect(m1.body).toBe("");
+    expect(m1.burn_reason).toBe("closed");
+    expect(m1.body_sha256).toBe(sha("收件人关的正文"));
+
+    const r2 = json(run(["send", "--to", "ses_b", "--subject", "C2", "--body", "发送方撤回的正文", "--json"], { DIA_SESSION_ID: "ses_a" }).stdout);
+    expect(run(["close", r2.id, "--reason", "dropped"], { DIA_SESSION_ID: "ses_a" }).status).toBe(0);
+    const m2 = readMsg("ses_b", r2.id);
+    expect(m2.state).toBe("closed");
+    expect(m2.body).toBe("");
+    expect(m2.burn_reason).toBe("closed");
+  });
+
+  test("upkeep 自动清扫历史终态；跑第二次没有任何新增（幂等）", () => {
+    session("ses_a");
+    seed({ id: "m-hist-esc", sid: "ses_a", body: "历史升级正文", state: "escalated", ageMs: 6 * 3600_000 });
+    seed({ id: "m-hist-closed", sid: "ses_a", body: "历史关闭正文", state: "closed" });
+    seed({ id: "m-live", sid: "ses_a", body: "还活着的正文", state: "pending", ageMs: 60_000 });
+
+    const first = json(run(["upkeep", "--json"]).stdout);
+    expect(first.swept.burned).toBe(2);
+    const esc = readMsg("ses_a", "m-hist-esc");
+    expect(esc.body).toBe("");
+    expect(esc.burn_reason).toBe("timeout");       // 升级来的记 timeout
+    const closed = readMsg("ses_a", "m-hist-closed");
+    expect(closed.body).toBe("");
+    expect(closed.burn_reason).toBe("closed");
+    expect(readMsg("ses_a", "m-live").body).toBe("还活着的正文");
+
+    const burnedAt = [esc.burned_at, closed.burned_at];
+    const second = json(run(["upkeep", "--json"]).stdout);
+    expect(second.swept.burned).toBe(0);
+    expect(readMsg("ses_a", "m-hist-esc").burned_at).toBe(burnedAt[0]);
+    expect(readMsg("ses_a", "m-hist-closed").burned_at).toBe(burnedAt[1]);
+  });
+
+  test("清扫事件只写一条（多封一起焚也只一条 burn.sweep）", () => {
+    session("ses_a");
+    for (const id of ["m-s1", "m-s2", "m-s3"]) seed({ id, sid: "ses_a", body: `${id}-body`, state: "closed" });
+    run(["upkeep", "--json"]);
+
+    const evDir = join(root, "collab", "events");
+    const lines = readdirSync(evDir).flatMap((f) => readFileSync(join(evDir, f), "utf8").split("\n").filter(Boolean));
+    const sweeps = lines.filter((l) => l.includes('"burn.sweep"'));
+    expect(sweeps.length).toBe(1);
+    const ev = JSON.parse(sweeps[0]);
+    expect(ev.note).toContain("burned=3");
+    expect(ev.note).toContain("scanned=3");
+
+    // 第二轮无事可做：不再写第二条
+    run(["upkeep", "--json"]);
+    const after = readdirSync(evDir).flatMap((f) => readFileSync(join(evDir, f), "utf8").split("\n").filter(Boolean))
+      .filter((l) => l.includes('"burn.sweep"'));
+    expect(after.length).toBe(1);
   });
 });
 

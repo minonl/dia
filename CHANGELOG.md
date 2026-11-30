@@ -6,9 +6,14 @@
 
 ### feat(msg): 正文即焚（burn）——正文不再常驻，元数据留作审计
 
-- `ack` 成功后清空正文（`burn_reason=acked`）；超时升级时清空（`timeout`）；投递不可达时清空（`undeliverable`）。
+- `ack` 成功后清空正文（`burn_reason=acked`）；`reply` 成功清原文（`replied`）；`close` 成功清原文（`closed`）；
+  超时升级清空（`timeout`）；不可投递清空（`undeliverable`）。
+- `upkeep`（每 300s 例行）开头与结尾各自动清扫一次终态正文（幂等）：重启后第一轮就把遗留的 606 条历史 escalated 清掉，
+  不再依赖手动 `--apply`；`dia collab enable` 也会顺手清一次。
+- 不可投递只在「完全没有会话记录 + 超过 10min 宽限期」时成立；有会话记录（哪怕进程没起）一律不焚，交给 TTL 升级兜底。
 - 焚后消息保留 `burned_at` / `burn_reason` / `body_sha256`（焚前哈希）/ `body_bytes`（原长度），其余字段原样。
-- `dia msg burn [--closed] [--dry-run|--apply]`：兜底批量焚终态（acked/replied/closed/escalated）消息，默认 dry-run，**不自动跑**。
+- 清扫留痕：一次清扫一条 `burn.sweep` 事件（`note="scanned=N burned=M"`，事件流 `MsgEvent` 新增可选 `note`），无事可做不落事件。
+- `dia msg burn [--closed] [--dry-run|--apply]` 保留为手动兜底（默认 dry-run）。
 - 不加密、不加依赖、不改 schema 版本；老消息（无新字段）读写不受影响。
 
 ### fix(wt): worktree 归属守卫（2026-11-30 误删事故）

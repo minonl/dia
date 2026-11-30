@@ -5,6 +5,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+# 同一个 PR 只保留最新一轮：reopen / 追加 push 会取消上一轮，
+# 否则旧 run 的 success 会被新 run 的 in_progress 盖住（分支保护按 context 取最新状态），
+# 表现就是「明明绿了却 BLOCKED」。顺带省 runner 分钟。
+concurrency:
+  group: test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   # 判断改动是否只碰文档：是 → 跳过耗时的测试矩阵，只跑文档检查（docs-only 快通道）
   changes:

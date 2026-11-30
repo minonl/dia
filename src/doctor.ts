@@ -423,24 +423,36 @@ export function claimsExpired(sc: { dir: string; id?: string; dataRoot?: string 
   const ledger = candidates.find((p) => existsSync(p));
   if (!ledger) return null;
   const today = now.toISOString().slice(0, 10);
-  let expired: { id: string; review_by: string }[] = [];
-  let total = 0;
+  // 台账是**事件流**：同一条 claim 有 define + 多次 transition。
+  // 必须按 id 折叠（后者覆盖前者的 state / review_by），不能逐行判定——
+  // 否则 define 里的旧 review_by 会永远报过期（2026-11-30 实测：yan 已把 C-09/C-10
+  // 顺延到 12-15、C-02 retired，逐行判定仍报 3 条过期）。
+  type Folded = { id: string; state: string; review_by: string };
+  const folded = new Map<string, Folded>();
+  const RETIRED = new Set(["retired", "void", "dropped", "superseded"]);
   try {
     for (const line of readFileSync(ledger, "utf8").split("\n")) {
       const t = line.trim();
       if (!t.startsWith("{")) continue;
       let row: any;
       try { row = JSON.parse(t); } catch { continue; }
-      if (row?.type === "void" || row?.superseded === true || row?.status === "void") continue;
+      const id = typeof row?.id === "string" ? row.id : "";
+      if (!id) continue;
+      const prev = folded.get(id) ?? { id, state: "active", review_by: "" };
+      const state = row?.type === "void" ? "void"
+        : typeof row?.to === "string" ? row.to
+        : typeof row?.status === "string" ? row.status
+        : row?.superseded === true ? "superseded" : prev.state;
       const rb = typeof row?.review_by === "string" ? row.review_by
         : typeof row?.review?.review_by === "string" ? row.review.review_by : "";
-      if (!rb) continue;
-      total++;
-      if (rb < today) expired.push({ id: String(row?.id ?? "?"), review_by: rb });
+      folded.set(id, { id, state, review_by: rb || prev.review_by });
     }
   } catch (e: any) {
     return { name: "", status: "warn", detail: `ledger 读取失败：${e?.message || String(e)}` };
   }
+  const live = [...folded.values()].filter((c) => !RETIRED.has(c.state) && c.review_by);
+  const total = live.length;
+  const expired = live.filter((c) => c.review_by < today);
   if (!expired.length) return { name: "", status: "ok", detail: `${total} 条 claim 未过期` };
   expired.sort((a, b) => a.review_by.localeCompare(b.review_by));
   const shown = expired.slice(0, 3).map((x) => `${x.id}@${x.review_by}`);

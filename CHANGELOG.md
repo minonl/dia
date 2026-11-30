@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+（暂无）
+
+## 0.3.0-beta.1 — 2026-11-30
+
 ### feat(msg): 正文即焚（burn）——正文不再常驻，元数据留作审计
 
 - `ack` 成功后清空正文（`burn_reason=acked`）；`reply` 成功清原文（`replied`）；`close` 成功清原文（`closed`）；

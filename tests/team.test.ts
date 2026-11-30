@@ -114,13 +114,14 @@ describe("read-only isolation", () => {
     expect(require("node:fs").readFileSync(join(src, "a.txt"), "utf8")).toBe("orig");
   });
 
-  test("verifier/redteam agents deny edit", () => {
+  test("persona 角色正文不再随 dia 仓发布", () => {
+    // 2026-11-30：dabo-* 的角色正文已迁回 dabo-agent 仓（team/roles/*.md），
+    // 这里守的是「dia 不再存一份会漂移的副本」。
+    // 「verifier/redteam 只读」的断言在 dabo-agent 的 dabo-render-opencode.test.sh。
     const fs = require("node:fs");
-    for (const role of ["dabo-verifier", "dabo-redteam"]) {
-      const text = fs.readFileSync(join(process.cwd(), "team", "agents", role + ".md"), "utf8");
-      expect(text).toContain("action: edit");
-      expect(text).toContain("effect: deny");
-    }
+    const dir = join(process.cwd(), "team", "agents");
+    const daboFiles = fs.readdirSync(dir).filter((f: string) => f.startsWith("dabo-"));
+    expect(daboFiles).toEqual([]);
   });
 });
 

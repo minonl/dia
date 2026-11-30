@@ -336,6 +336,17 @@ export function gitDiff(ws: string, base?: string | null): string {
   return out;
 }
 
+/** 团队角色前缀：默认 dabo，可被 `dia --persona <id> …` / DIA_PERSONA 覆盖。 */
+export function teamPrefix(): string {
+  const p = (process.env.DIA_PERSONA || "dabo").trim();
+  return p || "dabo";
+}
+
+/** 角色 → 宿主 agent 名（`{{persona}}-<slot>`）。命名槽位不可由 persona 改写。 */
+export function roleAgent(slot: string): string {
+  return `${teamPrefix()}-${slot}`;
+}
+
 export async function runAcp(id: string, workspace: string) {
   const t = get(id);
   if (!t.judge) throw new Error("E_TASK: judge required");
@@ -350,7 +361,7 @@ export async function runAcp(id: string, workspace: string) {
 
     const planNs = await acp.newSession(workspace);
     const sPlan = planNs.sessionId;
-    await acp.setMode(sPlan, "dabo-planner");
+    await acp.setMode(sPlan, roleAgent("planner"));
     const planOut = await acp.prompt(sPlan, `Task: ${t.title}\nRepo: ${workspace}\nJudge: ${t.judge}\nKeep exploration bounded (at most 3 reads); return only the JSON object now.`);
     recordModelCall(id, "planner", modelOf(planNs), planOut.usage, usageAcc, prices);
     let plan: any;
@@ -375,7 +386,7 @@ export async function runAcp(id: string, workspace: string) {
     for (let round = 0; round <= 3; round++) {
       const buildNs = await acp.newSession(workspace);
       const sBuild = buildNs.sessionId;
-      await acp.setMode(sBuild, "dabo-builder");
+      await acp.setMode(sBuild, roleAgent("builder"));
       const fix = round === 0 ? "" : `\nPrevious verify: ${JSON.stringify(verify)}`;
       const buildOut = await acp.prompt(sBuild, `Implement this task in the repo.\nPlan: ${JSON.stringify(plan)}\nJudge: ${judge}${fix}\nReport briefly what you changed and test results.`);
       recordModelCall(id, `builder-${round}`, modelOf(buildNs), buildOut.usage, usageAcc, prices);
@@ -384,7 +395,7 @@ export async function runAcp(id: string, workspace: string) {
       const vws = snapshotWorkspace(workspace, snapPath(id, dir, `verify-ws-${round}`));
       const verifyNs = await acp.newSession(vws);
       const sVerify = verifyNs.sessionId;
-      await acp.setMode(sVerify, "dabo-verifier");
+      await acp.setMode(sVerify, roleAgent("verifier"));
       const vOut = await acp.prompt(sVerify, `Repo: ${vws}\nRun this judge yourself: ${judge}\nReturn only the JSON object.`);
       recordModelCall(id, `verifier-${round}`, modelOf(verifyNs), vOut.usage, usageAcc, prices);
       const fixed = await parseRoleJsonWithRepair(vOut.text, async (msg) => {
@@ -418,7 +429,7 @@ export async function runAcp(id: string, workspace: string) {
     const rws = snapshotWorkspace(workspace, snapPath(id, dir, "redteam-ws"));
     const redNs = await acp.newSession(rws);
     const sRed = redNs.sessionId;
-    await acp.setMode(sRed, "dabo-redteam");
+    await acp.setMode(sRed, roleAgent("redteam"));
     const rOut = await acp.prompt(sRed, `Repo: ${rws}\nDiff:\n${diff.slice(0, 20000)}\nReturn only the JSON object.`);
     recordModelCall(id, "redteam", modelOf(redNs), rOut.usage, usageAcc, prices);
     const fixed = await parseRoleJsonWithRepair(rOut.text, async (msg) => {
@@ -434,13 +445,13 @@ export async function runAcp(id: string, workspace: string) {
       id, dir, task: t, workspace, judge, redteam, usageAcc, base,
       builderFix: async (findings) => {
         const fixNs = await acp.newSession(workspace);
-        await acp.setMode(fixNs.sessionId, "dabo-builder");
+        await acp.setMode(fixNs.sessionId, roleAgent("builder"));
         const fOut = await acp.prompt(fixNs.sessionId, `Fix these high-severity findings. Keep the judge green; do not change the judge itself.\n${JSON.stringify(findings)}\nReturn a brief summary.`);
         recordModelCall(id, "builder-fix", modelOf(fixNs), fOut.usage, usageAcc, prices);
       },
       round2: async (rws2, diff2) => {
         const red2 = await acp.newSession(rws2);
-        await acp.setMode(red2.sessionId, "dabo-redteam");
+        await acp.setMode(red2.sessionId, roleAgent("redteam"));
         const rOut2 = await acp.prompt(red2.sessionId, `Round: 2\nRepo: ${rws2}\nDiff:\n${diff2.slice(0, 20000)}\nReturn only the JSON object.`);
         recordModelCall(id, "redteam-2", modelOf(red2), rOut2.usage, usageAcc, prices);
         return await parseRoleJsonWithRepair(rOut2.text, async (msg) => {
@@ -489,7 +500,7 @@ function dshUsages(file: string): { usage: any; model: string | null }[] {
 }
 
 async function callDsh(role: string, cwd: string, text: string, tracker: Map<string, number>) {
-  const acp = new AcpClient(["dsh", "--profile", `dabo-${role}`], cwd, Number(process.env.DIA_ACP_TIMEOUT || DEFAULT_ACP_TIMEOUT));
+  const acp = new AcpClient(["dsh", "--profile", `${teamPrefix()}-${role}`], cwd, Number(process.env.DIA_ACP_TIMEOUT || DEFAULT_ACP_TIMEOUT));
   try {
     await acp.init();
     const ns = await acp.newSession(cwd);

@@ -3,7 +3,7 @@
 // 只做组合与判定，不实现检查逻辑：
 //   persona verify / kit verify / default_agent / kb 索引 / wt 包 / job 包
 // 退出码：0 全绿；1 有 warn；2 有 fail（便于脚本与 CI 判定）
-import { closeSync, existsSync, openSync, readFileSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readFileSync, readdirSync, readSync, realpathSync, statSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -375,6 +375,83 @@ async function knowledgeCheck(id: string, prefix: string, root: string): Promise
  * 单个 persona 的作用域检查。`prefix` 用于多 persona 场景区分条目（如 `dabo.persona`）。
  * 显式指定了不存在的 persona ⇒ 只报 scope fail，不再顺手报「未安装任何 persona」（旧行为会自相矛盾）。
  */
+
+/**
+ * 未认领积压：`<data_root>/inbox` 里超过 N 天没被处理的文件。
+ * 只读；inbox 不存在时返回 null（该 persona 不适用）。
+ * 阈值可用 `DIA_INBOX_DAYS` 覆盖，默认 7 天。
+ */
+export function inboxBacklog(sc: { dataRoot?: string }, now = Date.now()): Check | null {
+  const root = sc.dataRoot;
+  if (!root) return null;
+  const dir = join(root, "inbox");
+  let names: string[];
+  try { names = readdirSync(dir).filter((f) => !f.startsWith(".")); } catch { return null; }
+  const days = Math.max(1, Number(process.env.DIA_INBOX_DAYS || 7));
+  const limit = days * 24 * 3600 * 1000;
+  const stale: { name: string; age: number }[] = [];
+  for (const f of names) {
+    try {
+      const st = statSync(join(dir, f));
+      if (!st.isFile()) continue;
+      const age = now - st.mtimeMs;
+      if (age > limit) stale.push({ name: f, age });
+    } catch { /* 单个文件读不到就跳过 */ }
+  }
+  if (!stale.length) return { name: "", status: "ok", detail: `${names.length} 个文件，无超过 ${days} 天的积压` };
+  stale.sort((a, b) => b.age - a.age);
+  const shown = stale.slice(0, 3).map((x) => `${x.name}（${Math.floor(x.age / 86400000)} 天）`);
+  const more = stale.length > shown.length ? ` 等 ${stale.length} 份` : "";
+  return {
+    name: "",
+    status: "warn",
+    detail: `未认领 ${stale.length} 份：${shown.join("、")}${more}；处理方式：认领写回或移出 inbox（阈值 DIA_INBOX_DAYS=${days}）`,
+  };
+}
+
+/**
+ * claim 过期：`<persona>/core/knowledge/ledger/ledger.jsonl` 里 `review_by` 已过期的条目。
+ * 只读；文件不存在时返回 null。已作废（`void`/`superseded`）的行不计。
+ */
+export function claimsExpired(sc: { dir: string; id?: string; dataRoot?: string }, now = new Date()): Check | null {
+  // 优先读 persona 的**活的**台账（<data_root>/repos/<id>/…），
+  // 回落到已安装快照（<persona dir>/…）。快照可能落后，活仓才是事实源。
+  const candidates = [
+    sc.dataRoot && sc.id ? join(sc.dataRoot, "repos", sc.id, "core", "knowledge", "ledger", "ledger.jsonl") : "",
+    join(sc.dir, "core", "knowledge", "ledger", "ledger.jsonl"),
+  ].filter(Boolean);
+  const ledger = candidates.find((p) => existsSync(p));
+  if (!ledger) return null;
+  const today = now.toISOString().slice(0, 10);
+  let expired: { id: string; review_by: string }[] = [];
+  let total = 0;
+  try {
+    for (const line of readFileSync(ledger, "utf8").split("\n")) {
+      const t = line.trim();
+      if (!t.startsWith("{")) continue;
+      let row: any;
+      try { row = JSON.parse(t); } catch { continue; }
+      if (row?.type === "void" || row?.superseded === true || row?.status === "void") continue;
+      const rb = typeof row?.review_by === "string" ? row.review_by
+        : typeof row?.review?.review_by === "string" ? row.review.review_by : "";
+      if (!rb) continue;
+      total++;
+      if (rb < today) expired.push({ id: String(row?.id ?? "?"), review_by: rb });
+    }
+  } catch (e: any) {
+    return { name: "", status: "warn", detail: `ledger 读取失败：${e?.message || String(e)}` };
+  }
+  if (!expired.length) return { name: "", status: "ok", detail: `${total} 条 claim 未过期` };
+  expired.sort((a, b) => a.review_by.localeCompare(b.review_by));
+  const shown = expired.slice(0, 3).map((x) => `${x.id}@${x.review_by}`);
+  const more = expired.length > shown.length ? ` 等 ${expired.length} 条` : "";
+  return {
+    name: "",
+    status: "warn",
+    detail: `claim 过期 ${expired.length} 条：${shown.join("、")}${more}；修复：复核后追加 verdict 或 supersede`,
+  };
+}
+
 async function personaChecks(id: string, prefix: string, shared: Map<string, { check: Check; id: string }>): Promise<Check[]> {
   const checks: Check[] = [];
   let sc: scope.Scope | null = null;
@@ -414,6 +491,12 @@ async function personaChecks(id: string, prefix: string, shared: Map<string, { c
     }
   } catch (e: any) {
     checks.push({ name: `${prefix}persona.render`, status: "ok", detail: `跳过（${e?.message || String(e)}）` });
+  }
+
+  // 未认领积压与 claim 过期：只读告警，不改变退出码语义（fail 仍只留给真问题）。
+  for (const [suffix, fn] of [["inbox", inboxBacklog], ["claims", claimsExpired]] as const) {
+    const c = fn(sc as any);
+    if (c) checks.push({ ...c, name: `${prefix}persona.${suffix}` });
   }
 
   // access 能力（0.2.0+）：源声明了 access，但当前安装版本/ lock 没有合成记录 ⇒ 需要 persona update/render。

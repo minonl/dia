@@ -83,16 +83,18 @@ EOF
 }
 wt_usage_clean() {
   cat <<'EOF'
-用法：dia wt clean <repo-path> <feature>
+用法：dia wt clean <repo-path> <feature> [--force-other]
   按 R25 清理 worktree：要求工作区干净、顶层 node_modules 不是软链；
   删除 worktree 及其 HEAD 指向的分支（任意前缀）。分支未完全合并 → 保留分支并退出 1。
+  **归属守卫**：scope 里记录的 session 不是当前会话 → 拒绝；确认对方已收工才用 --force-other。
   第 3 个及以后的位置参数会被拒绝（此前静默忽略）。
 EOF
 }
 wt_usage_list() {
   cat <<'EOF'
 用法：dia wt list [repo-path] [--orphan|--json]
-  列出该仓的 worktree 并标注形式（平级/隐藏）。--orphan / --json 委派给 dia wb orphans
+  列出该仓的 worktree 并标注形式（平级/隐藏）与归属会话（scope.session 前 8 位）。
+  --orphan / --json 委派给 dia wb orphans
   （TS 侧是唯一判定实现，本脚本不重复造）。
 EOF
 }
@@ -232,12 +234,12 @@ const [out, repo, gitRepo, mainCheckout, active, feature, session] = process.arg
 const path = require('node:path');
 const fs = require('node:fs');
 const parent = path.dirname(repo), name = path.basename(repo);
+// ⚠️ 2026-11-30（事故复盘）：此前 writable 含 `…-worktree--*` 通配 ⇒ 一个会话可写/清
+//    其它会话的 worktree。改为**只声明自己**（主 checkout + 当前 worktree）；
+//    sibling 仅作信息展示，不再进 writable。
 const writable = [repo];
-let sibling = null;
-if (gitRepo === 'true') {
-  sibling = `${parent}/${name}-worktree--*`;
-  writable.push(sibling);
-}
+if (active !== repo) writable.push(active);
+const sibling = gitRepo === 'true' ? `${parent}/${name}-worktree--*` : null;
 const pad = (n) => String(n).padStart(2, '0');
 const d = new Date();
 const since = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
@@ -255,7 +257,7 @@ JS
 }
 
 cmd_scope() {   # scope <repo-or-worktree> [--feature <slug>] [--session <id>] | scope --show
-  local target="" feature="" session="" show=false list=false
+  local target="" feature="" session="${OPENCODE_SESSION_ID:-${DIA_SESSION:-}}" show=false list=false
   for _a in "$@"; do case "$_a" in -h|--help) wt_usage_scope; return 0 ;; esac; done
   while [ $# -gt 0 ]; do case "$1" in
     --feature) feature="${2:-}"; shift 2 ;;
@@ -494,7 +496,15 @@ status_of() {   # 输出该 worktree 的判定行；置全局 ST_UNSAFE=1 表示
   elif [ "$unpushed" != "0" ] && [ "$unpushed" != "?" ]; then uniq="⚠️ 是（未推送）"; ST_UNSAFE=1
   elif [ "$ahead" != "0" ]; then uniq="⚠️ 是（未并入）"; ST_UNSAFE=1
   fi
-  printf '  %-50s %-20s %6s %8s  %s\n' "${p/#$HOME/~}" "$br" "$ahead" "${dirty_n}文件" "$uniq"
+  printf '  %-50s %-20s %10s %6s %8s  %s\n' "${p/#$HOME/~}" "$br" "${ST_OWNER:--}" "$ahead" "${dirty_n}文件" "$uniq"
+}
+
+# worktree 的归属会话（scope 里的 session；没有则空）——事故复盘要求「可分辨是谁的」
+scope_owner() {
+  local wt="$1"
+  local f; f="$(dia_wt_data_root)/tasks/scopes/$(basename "$wt").json"
+  [ -f "$f" ] || return 0
+  node -e 'try{console.log(require(process.argv[1]).session||"")}catch{console.log("")}' "$f" 2>/dev/null || true
 }
 
 cmd_status() {
@@ -506,14 +516,19 @@ cmd_status() {
   def="${def#origin/}"; [ -n "$def" ] || def="main"
 
   echo "══ dia wt status（仓库: $repo · 默认分支: ${def}）══"
-  printf '  %-50s %-20s %6s %8s  %s\n' "WORKTREE" "分支" "未并入" "改动" "唯一工作副本"
-  printf '  %s\n' "──────────────────────────────────────────────────────────────────────────────────"
+  printf '  %-50s %-20s %10s %6s %8s  %s\n' "WORKTREE" "分支" "归属" "未并入" "改动" "唯一工作副本"
+  printf '  %s\n' "────────────────────────────────────────────────────────────────────────────────────────────"
 
   local total=0 unsafe=0 dirty_map=""
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     [ -d "$p" ] || continue
     total=$((total+1))
+    local owner; owner="$(scope_owner "$p")"
+    local cur="${OPENCODE_SESSION_ID:-${DIA_SESSION:-}}"
+    ST_OWNER="—"
+    [ -n "$owner" ] && ST_OWNER="${owner:0:8}"
+    [ -n "$owner" ] && [ -n "$cur" ] && [ "$owner" != "$cur" ] && ST_OWNER="⚠️${owner:0:6}"
     status_of "$p" "$def"
     if [ "$ST_UNSAFE" = 1 ]; then
       unsafe=$((unsafe+1))
@@ -561,7 +576,9 @@ cmd_list() {
   git -C "$repo" worktree list | while read -r p rest; do
     local mark="平级"
     case "$p" in */.worktrees/*) mark="隐藏";; esac
-    printf '  [%s] %s %s\n' "$mark" "$p" "$rest"
+    local own; own="$(scope_owner "$p")"
+    local tag=""; [ -n "$own" ] && tag=" ${own:0:8}"
+    printf '  [%s]%s %s %s\n' "$mark" "$tag" "$p" "$rest"
   done
 }
 
@@ -998,16 +1015,23 @@ EOF
 }
 
 cmd_clean() {
-  local repo="${1:-}" feature="${2:-}"
+  local repo="" feature="" force_other=0
   # --help 先于一切（issue #228：`wt clean <repo> <feat> --help` 曾真的清理）
   local _a
   for _a in "$@"; do case "$_a" in -h|--help) wt_usage_clean; return 0 ;; esac; done
-  if [ $# -gt 2 ]; then
+  local positional=()
+  while [ $# -gt 0 ]; do case "$1" in
+    --force-other) force_other=1; shift ;;
+    --*) warn "未知参数：$1"; wt_usage_clean >&2; return 2 ;;
+    *) positional+=("$1"); shift ;;
+  esac; done
+  if [ ${#positional[@]} -gt 2 ]; then
     warn "多余参数：clean 只接受 <repo-path> <feature> 两个位置参数（第 3 个起不再静默忽略）"
     wt_usage_clean >&2
     return 2
   fi
-  [ -n "$repo" ] && [ -n "$feature" ] || die "用法：clean <repo-path> <feature>"
+  repo="${positional[0]:-}"; feature="${positional[1]:-}"
+  [ -n "$repo" ] && [ -n "$feature" ] || die "用法：clean <repo-path> <feature> [--force-other]"
   repo="$(cd "$repo" 2>/dev/null && pwd)" || die "仓库不存在：$repo"
   local candidates=(
     "$(wt_path "$repo" "$feature" flat)"
@@ -1016,6 +1040,24 @@ cmd_clean() {
   local target=""
   for c in "${candidates[@]}"; do [ -d "$c" ] && { target="$c"; break; }; done
   [ -n "$target" ] || die "未找到该 feature 的 worktree（试过：${candidates[*]}）"
+
+  # ── 归属守卫（2026-11-30 事故）：不是本会话建的 worktree，默认拒绝 ─────────────
+  # 事故：两个会话在同一仓并行，用 `git worktree remove --force` 通配清理，
+  #   把对方的 worktree 删了。scope 里现在会记 session（无则 null）。
+  local scope_file; scope_file="$(dia_wt_data_root)/tasks/scopes/$(basename "$target").json"
+  if [ -f "$scope_file" ]; then
+    local owner cur
+    owner="$(node -e 'try{console.log(require(process.argv[1]).session||"")}catch{console.log("")}' "$scope_file" 2>/dev/null || true)"
+    cur="${OPENCODE_SESSION_ID:-${DIA_SESSION:-}}"
+    if [ -n "$owner" ] && [ -n "$cur" ] && [ "$owner" != "$cur" ] && [ "$force_other" = 0 ]; then
+      warn "⛔ 拒绝清理：该 worktree 属于另一个会话"
+      warn "     worktree: $target"
+      warn "     owner:    $owner"
+      warn "     current:  $cur"
+      warn "  → 若确认对方已收工，显式：dia wt clean '$repo' '$feature' --force-other"
+      return 1
+    fi
+  fi
 
   # ── R20 守卫：软链 node_modules 的 worktree **不得直接清理** ────────────────
   # 为什么拦：这种 worktree 借用了别的 checkout 的依赖，pnpm 早已可能**把对方的链

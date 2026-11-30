@@ -4,6 +4,16 @@
 
 ## Unreleased
 
+### fix(wt): worktree 归属守卫（2026-11-30 误删事故）
+
+- `dia wt scope` 写入 `session`（默认取 `OPENCODE_SESSION_ID` / `DIA_SESSION`）
+- `dia wt list` / `status` 显示归属会话（前 8 位；非当前会话标 ⚠️）
+- `dia wt clean` 对「属于其它会话」默认拒绝，需显式 `--force-other`
+- `scope.writable` 不再包含 `…-worktree--*` 通配（只声明主 checkout + 当前 worktree）；
+  `siblingWorktreeGlob` 仅保留为信息字段
+- 测试：scope 20 / clean 26（新增归属拒绝、--force-other、同会话放行、writable 不含通配）
+
+
 ### feat(doctor): 升级自检（钩子模板 / persona access / --core）
 
 - `dia doctor` 新增 `wt.hook`：已 adopt 仓的钩子副本与当前 `dia-wt` 模板版本不一致时 warn（修复：`dia wt adopt . --apply`）。

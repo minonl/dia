@@ -2,13 +2,13 @@
 
 > 变更：`dia.json` 新增 `access: {read, write, env}`，`persona add/render/use` 在 opencode agent
 > frontmatter 的 `permissions` 尾部合成数据根规则。
-> 分支：`feat/persona-access`；判据：`bun test tests` + 沙箱端到端（见 §证据）。
+> 判据：`bun test tests` + 沙箱端到端（见 §证据）。
 
 ## 变更影响面
 
 - 分级：A
-- 确认人：min（2026-11-26「dia 团队产品、设计、开发、测试一起自动推进」）
-- 依据：需求面原文「对于 dabo 的数据根，应该始终有权限……需要优化下」+「以彻底解决而不是绕过或临时方案」；
+- 确认人：需求方（2026-11-26「团队自动推进」）
+- 依据：需求面原文「对于个人 agent 的数据根，应该始终有权限……需要优化下」+「以彻底解决而不是绕过或临时方案」；
   实现路径经三轮对抗评审与独立验收（15 + 11 + 8 条 finding 全处理，秤判「通过」）。
 
 | # | 字段 | 改动前 | 改动后 | 判定 | 依据 & 确认人 |
@@ -34,8 +34,8 @@
 ## 证据（验收时复跑）
 
 ```bash
-cd /home/min/repos/github/dia/.worktrees/feat-persona-access
-bun test tests            # 1299 pass / 0 fail
+cd "$REPO"   # dia 源码仓
+bun test tests            # 全量通过（以当次输出为准）
 bun run build             # cli.js 1.0 MB
 ```
 

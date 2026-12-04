@@ -4,7 +4,20 @@
 
 ## Unreleased
 
-（暂无）
+### feat(msg): 唤醒按 kind 自动 —— 发送方不再需要知道 `--wake` / 通道
+
+- `opencode-api` 通道的 `resume` 由「显式覆盖 > kind 规则」决定（`msg-api.ts: wakeForKind/resolveWake`）：
+  `question`/`handoff` → `resume:true`（立即唤醒）；`notify`/`reply` → `resume:false`（只入队，不烧 token）。
+- 接收方忙（409 / `time.busy`）一律排队：记 `E_API_BUSY` + `next_retry_at`，`attempts<3` 指数退避；
+  重投沿用**原消息 kind**，不会因重试把 `question` 降级成排队（反之亦然）。
+- `--wake` / `--no-wake` 降级为显式覆盖（随消息持久化为 `wake:true|false`），help 标注「一般不需要」；
+  send 输出区分 `notified=opencode-api(woken)` 与 `(queued)`。
+- 投递日志：`collab/deliver/api-<msgid>.log`（逐次，与 acp-auto 同构）+ `collab/log/deliver-YYYYMMDD.jsonl`
+  （按天分文件；更长期轮转留 TODO）。事件流 `inject.*` 增可选 `resume` 字段，便于复盘「先排队、后被唤醒」。
+- 新增 `dia msg status <id> [--json]`：状态（`state/channel/attempts/next_retry_at`）+ 时间线（只读，复用事件流）。
+  ⚠️ `msg status` 原为 `show` 的别名，现为独立子命令；完整快照仍用 `dia msg show <id>`。
+- 测试：`tests/msg-api-auto-wake.test.ts` 覆盖 kind 自动唤醒、忙时排队、重投沿用 kind、显式覆盖、status 时间线（假 bin，零联网）。
+- 通道优先级、`DIA_MSG_OPENCODE_API=auto|off|force`、失败回退 mailbox + `E_API_*`、`msg stats` 口径均未变。
 
 ## 0.3.2 — 2026-12-04
 

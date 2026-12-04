@@ -27,7 +27,7 @@
 | `msg send <agent>` | skill/docs 里都是 `--to <session_id>` 形态 | 是 | **删除**：非 `ses_*` 收件人直接 `E_USAGE` + 正确格式提示 |
 | `msg inbox <agent>` | 仅 `docs/migrations/data-root-2026-11.md` 历史记录 | 是 | **删除**：位置参数报 `E_USAGE` |
 | `msg ack/reply/close <agent> <id>` | skill 全部用 `<id>` + `--session` | 是 | **删除**：只接受 `<id>`，会话由 `--session`/`DIA_SESSION_ID` 决定 |
-| `msg show <agent> <id>` | 同上 | 是 | **删除**：`show <id>`（另：`status` 成为它的别名） |
+| `msg show <agent> <id>` | 同上 | 是 | **删除**：`show <id>`（完整快照） |
 | `msg deliver <agent>` | CLI help / README / docs/index 各一处 | 是 | **保留（转调 v2）**：`deliver <ses_id> <id> --transport file\|tmux\|acp`，日志落 `collab/deliver/` |
 | `msg delivered` | **零引用** | 是（transport 回写自动 done） | **删除**（`E_RETIRED` + 替代说明） |
 | `msg needs-info` | **零引用** | 是（close/reply 语义） | **删除**（`E_RETIRED`） |
@@ -35,7 +35,7 @@
 | `msg thread` | **零引用** | 是（`msg trace <id>`） | **删除**（`E_RETIRED`） |
 | `msg agents` | 2 处（design 文档，且原注释已写「deprecation 提示」） | 是（`collab board` / `dia agents list`） | **删除**（`E_RETIRED`） |
 | `msg migrate`（→ legacy 只读） | docs/msg-collab-m0*、design 文档 | 改为一次性导入 | **保留（改语义）**：v1 → v2 inbox，可回复；默认 dry-run |
-| `msg status` | docs/design 一处 | `show` 等价 | **保留（别名）**→ `show` |
+| `msg status` | docs/design 一处 | 曾等价 `show` | **改语义**：`status <id>` = 状态 + 时间线（只读）；要完整快照用 `show` |
 | `msg escalate --due` / `retry` / `upkeep` | 定时任务与 skill | v2 已有 | **保留**（本来就调 v2 `collab.escalateDue/retryDue/upkeep`） |
 | `msg trace` / `stats` / `seen` | skill 主推 | v2 事件流 | **保留** |
 | `msg dsh` | docs/status | 与存储无关 | **保留** |

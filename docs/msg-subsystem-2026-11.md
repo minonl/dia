@@ -61,7 +61,22 @@ init() → session/load { sessionId, cwd, mcpServers: [] } → session/prompt
 - **顺序**：`tmux(pane)` → `ACP(host=opencode && acp_cmd)` → `webhook` → **`opencode-api`** → `mailbox-only`。
   webhook 仍在新通道之前：已经配了 webhook 的机器行为完全不变。
 - **开关** `DIA_MSG_OPENCODE_API`：`auto`（默认）/ `off`（急停，无需发版）/ `force`（忽略 `host=opencode` 门槛，仍要求 `ses_*` id）。
-- **默认不烧 token**：`resume:false` 只入队，等目标会话下一个 turn 消费；只有 `--wake` 才 `resume:true`（持久化到消息，重投沿用）。
+- **唤醒策略（按 kind 自动，发送方无感）**：发送方不需要知道 `--wake`，也不需要知道通道；dia 按「发送方 → 接收方」的 kind 决定：
+
+  | kind | 语义 | `resume` | send 输出 |
+  |---|---|---|---|
+  | `question` | 对方在等你回 | `true` | `notified=opencode-api(woken)` |
+  | `handoff` | 交接/请对方接着做 | `true` | `notified=opencode-api(woken)` |
+  | `notify` | 只是告知 | `false` | `notified=opencode-api(queued)` |
+  | `reply` | 回复，不需要再叫醒对方 | `false` | `notified=opencode-api(queued)` |
+
+  - **接收方忙（409 / `time.busy`）一律排队**：记 `E_API_BUSY` + `next_retry_at`，`attempts<3` 内指数退避；
+    转空闲后由 `dia job` 的 upkeep→retryDue 重投，**重投沿用原消息 kind**（不会因为「重试」把 `question` 降级成排队，反之亦然）。
+  - `--wake` / `--no-wake` 只是**显式覆盖**（随消息持久化为 `wake:true|false`），一般不需要。
+  - 投递日志：`~/.dia/collab/deliver/api-<msgid>.log`（逐次一行，与 `acp-auto-<id>.log` 同构）
+    + `~/.dia/collab/log/deliver-YYYYMMDD.jsonl`（按天分文件，天然滚动；更长期轮转留 TODO）。只记元信息，不含正文。
+  - 回执/复盘：`dia msg status <id> [--json]` 输出当前 `state / channel / attempts / next_retry_at` 与时间线
+    （`created → send.accepted → inject.attempted → inject.verified|failed → delivered → exposed → acked → replied`，缺的跳过）。
 - **推送文本只有指针**（≤900B，永不含正文）：
 
   ```
@@ -77,7 +92,7 @@ init() → session/load { sessionId, cwd, mcpServers: [] } → session/prompt
 | `error_code` | 触发 |
 |---|---|
 | `E_API_OFF` | 开关 `off`（`dia msg deliver --transport opencode-api` 会直接报） |
-| `E_API_BUSY` | HTTP 409（会话忙）；记 `next_retry_at`，由 `dia job` 的 upkeep→retryDue 在 `attempts<3` 内退避重试 |
+| `E_API_BUSY` | HTTP 409（会话忙）；记 `next_retry_at`，由 `dia job` 的 upkeep→retryDue 在 `attempts<3` 内退避重试（重投仍按原 kind 决定是否唤醒） |
 | `E_API_NO_SESSION` | HTTP 404（会话不存在 / 无 server 路由） |
 | `E_API_TIMEOUT` | 子进程超时（`DIA_MSG_API_TIMEOUT_MS`，默认 8000ms） |
 | `E_API_SPAWN` | `opencode` 二进制不存在 / 不可执行 |
@@ -87,7 +102,7 @@ init() → session/load { sessionId, cwd, mcpServers: [] } → session/prompt
 | `E_NO_CHANNEL` | 双门槛不满足（`host !== "opencode"` 或 id 不形如 `ses_*`） |
 
 - 去重：以 `injected_at` 为准 —— 已注入的消息 `retryDue` 不再重推；`attempts<3` 兜底。`api_queued_at` / `api_delivery` **只是可观测字段**（何时入队、是否唤醒），不承担幂等保证。crash 窗口最多重复一次，指针里带 `id` 可判重。
-- 手动重投：`dia msg deliver <ses_id> <id> --transport opencode-api [--wake] [--wait]`。
+- 手动重投：`dia msg deliver <ses_id> <id> --transport opencode-api [--wake|--no-wake] [--wait]`（不给则沿用消息覆盖 / kind 规则）。
 - 排障：`DIA_MSG_API_BIN` 可换可执行文件（测试用 `tests/fixtures/fake-opencode-api.sh`）。
 
 ## 3. 存储统一到 v2

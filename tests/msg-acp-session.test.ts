@@ -8,7 +8,7 @@
 //   1) 正向：host=opencode + acp_cmd → send 立即返回 notified=acp(queued)，后台 inject.verified(transport=acp)
 //   2) 反向：sessionId 不匹配 → inject.failed(E_ACP_NO_SESSION)，消息仍 pending
 //   3) 护栏：load 在 A 进程、prompt 在 B 进程必须失败（防将来把 load/prompt 拆开）
-//   4) 静默消除：无 tmux 无 acp_cmd → inject.failed(E_NO_CHANNEL)
+//   4) 静默消除：无 tmux 无 acp_cmd → inject.failed（opencode-api 够格的会话报 E_API_OFF；不够格的 host 报 E_NO_CHANNEL）
 import { describe, expect, test, beforeEach } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -124,14 +124,16 @@ describe("dia msg × ACP session/load（opencode v2）", () => {
     }
   });
 
-  test("静默消除：无 tmux 无 acp_cmd → inject.failed(E_NO_CHANNEL)，输出 mailbox-only", () => {
+  test("静默消除：无 tmux 无 acp_cmd 且第 4 通道急停 → inject.failed(E_API_OFF)，输出 mailbox-only", () => {
     session("ses_plain");  // host=opencode 但没有 acp_cmd，也没有 pane
-    const r = run(["msg", "send", "--to", "ses_plain", "--session", "ses_sender", "--subject", "s"]);
+    // 第 4 通道（opencode-api）把这条会话变成「本来可投」；急停后单独记 E_API_OFF（与 E_NO_CHANNEL 区分）
+    const r = run(["msg", "send", "--to", "ses_plain", "--session", "ses_sender", "--subject", "s"],
+      { DIA_MSG_OPENCODE_API: "off" });
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain("notified=mailbox-only(E_NO_CHANNEL)");
+    expect(r.stdout).toContain("notified=mailbox-only(E_API_OFF)");
     const fail = events().find((e) => e.event === "inject.failed");
     expect(fail).toBeTruthy();
-    expect(fail.error_code).toBe("E_NO_CHANNEL");
+    expect(fail.error_code).toBe("E_API_OFF");
     expect(events().some((e) => e.event === "inject.attempted")).toBe(false);
   });
 

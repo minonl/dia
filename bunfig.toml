@@ -1,0 +1,5 @@
+[test]
+# 用例默认把 opencode-api 通道关掉（见 tests/preload.ts）：
+# 否则每条 `dia msg send` 都会真 spawn `opencode api`——联网、慢、还会抖动。
+# 需要覆盖该通道的用例自己设 DIA_MSG_OPENCODE_API / DIA_MSG_API_BIN（假 bin）。
+preload = ["./tests/preload.ts"]

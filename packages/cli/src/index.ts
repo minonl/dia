@@ -792,16 +792,18 @@ async function msgCli(argv: string[]): Promise<number> {
   if (!sub || sub === "help" || sub === "--help" || sub === "-h") {
     out(`dia msg —— 跨会话消息（单一存储：~/.dia/collab/，收件人一律是会话 id）
 
-  dia msg send <ses_id> --subject S (--body B|--body-file F) [--kind K] [--requires-reply] [--to ses_id]
+  dia msg send <ses_id> --subject S (--body B|--body-file F) [--kind K] [--requires-reply] [--to ses_id] [--wake]
   dia msg inbox [--unread] [--all] [--expose] [--json]
   dia msg show <id> [--json]
   dia msg ack <id> | dia msg reply <id> --body B | dia msg close <id> --reason R
-  dia msg deliver <ses_id> <id> [--transport file|tmux|acp] [--wait]     # 显式重投（默认异步）
+  dia msg deliver <ses_id> <id> [--transport file|tmux|acp|opencode-api] [--wait]   # 显式重投（默认异步）
   dia msg trace <id> [--json] | dia msg stats [--since 7d] | dia msg seen <id…>
   dia msg migrate [--dry-run|--apply]   # 旧 ~/.dia/msg → ~/.dia/collab/inbox（默认只报告）
   dia msg analyze-storage [--json]      # 只读体检：v1 残留 / v2 现状 / 事件流健康度
   dia msg burn [--closed] [--dry-run|--apply]   # 正文即焚：终态消息的 body 批量清掉（日常由 upkeep 自动清；这里手动兜底，默认 dry-run）
   dia msg upkeep | dia msg retry | dia msg escalate --due | dia msg dsh [install|check]
+
+  --wake：opencode-api 通道下唤醒目标会话跑一轮（resume:true）。默认只入队，不花 token。
 
   （v1 的 <agent> 名投递已下线：needs-info / stuck / thread / agents / delivered 见 --help 里的替代命令）`);
     return 0;
@@ -992,6 +994,7 @@ async function msgCli(argv: string[]): Promise<number> {
         replyTo: flag(args, "--reply-to") || flag(args, "--reply-to-id"),
         idempotencyKey: flag(args, "--idempotency-key"),
         hops: flag(args, "--hops") ? Number(flag(args, "--hops")) : undefined,
+        wake: has(args, "--wake") || undefined,
       });
       if (m.reply_to) { try { collab.markReplied(m.reply_to, m.id); } catch { /* 原消息可能已关闭 */ } }
       const touchPaths = Object.values(refs).flatMap((v) => String(v).split(",")).map((x) => x.trim()).filter(Boolean);
@@ -1015,17 +1018,22 @@ async function msgCli(argv: string[]): Promise<number> {
       return collabCli([sub, ...args]);
     }
     if (sub === "deliver") {
-      const posArgs = positional(args);
+      // 布尔开关必须登记：`--wake --transport opencode-api` 里 `--wake` 不吃下一个 token
+      const posArgs = positional(args, new Set(["--wait", "--force", "--wake"]));
       // 兼容 `deliver <ses_id> <id>`：第一个参数是收件人
       const to = normalizeTo(flag(args, "--to") ?? (posArgs.length > 1 ? posArgs[0] : undefined));
       const id = posArgs.length > 1 && !has(args, "--to") ? posArgs[1] : posArgs[0];
       if (!to) return toFormatError(flag(args, "--to") ?? posArgs[0], "dia msg deliver");
-      if (!id) { err("usage: dia msg deliver <ses_id> <id> [--transport file|tmux|acp] [--wait] [--force]"); return 2; }
+      if (!id) { err("usage: dia msg deliver <ses_id> <id> [--transport file|tmux|acp|opencode-api] [--wait] [--force] [--wake]"); return 2; }
       const transport = flag(args, "--transport") || "file";
-      if (!["file", "tmux", "acp"].includes(transport)) { err(`E_USAGE: --transport 必须是 file|tmux|acp`); return 2; }
+      if (!["file", "tmux", "acp", "opencode-api"].includes(transport)) { err(`E_USAGE: --transport 必须是 file|tmux|acp|opencode-api`); return 2; }
       // 子进程参数：只保留与「投递这一条」有关的 flag（--wait 由子进程自己加）
+      // 布尔 flag 一律「只带名字」：`--wake` 后面跟 `--transport X` 时若按取值转发，
+      // 会把 `--transport` 当成 `--wake` 的值，子进程直接 E_USAGE（父进程已打印 dispatched）。
       const extra: string[] = [];
-      for (const a of ["--force", "--timeout"]) if (has(args, a)) extra.push(a, flag(args, a)!);
+      for (const a of ["--force", "--wake"]) if (has(args, a)) extra.push(a);
+      const timeout = flag(args, "--timeout");
+      if (timeout && !timeout.startsWith("-")) extra.push("--timeout", timeout);
       const rest = [to, id, ...extra, "--transport", transport];
       if (!has(args, "--wait")) {
         const child = spawnDetachedDelivery(rest);
@@ -1040,6 +1048,13 @@ async function msgCli(argv: string[]): Promise<number> {
       } else if (transport === "tmux") {
         r = tmux.deliver(to, id, { force: has(args, "--force") });
         if (!asJson) out(`delivered ${r.id} → ${r.agent} (${r.pane})`);
+      } else if (transport === "opencode-api") {
+        // api 通道投递即「入队」：下面不再 waitTerminal（默认 resume:false，目标会话可能根本不跑）
+        r = collab.deliverApi(to, id, { wake: has(args, "--wake") });
+        if (!r.ok) { if (asJson) out(JSON.stringify(r)); err(`E_API_DELIVER: ${r.reason || "unknown"}`); return 1; }
+        if (!asJson) out(`delivered ${r.id} → ${r.session} (opencode-api, ${r.reason || "ok"})`);
+        out(asJson ? JSON.stringify({ ...r, state: collab.get(to, id).state }) : `state=${collab.get(to, id).state}`);
+        return 0;
       } else {
         // file：只记事实（落盘即送达；不注入终端）
         r = collab.markDelivered(to, id);
@@ -1435,6 +1450,7 @@ async function collabCli(argv: string[]): Promise<number> {
         replyTo: flag(args, "--reply-to"),
         idempotencyKey: flag(args, "--idempotency-key"),
         hops: flag(args, "--hops") ? Number(flag(args, "--hops")) : undefined,
+        wake: has(args, "--wake") || undefined,
       });
       if (m.reply_to) { try { collab.markReplied(m.reply_to, m.id); } catch { /* 原消息可能已关闭/迁移 */ } }
       const overlaps = claims.list({}).filter((c) => touchPaths.includes(c.path) && c.holder !== m.from.session_id);

@@ -206,6 +206,8 @@ export function routeMsgSend(argv: string[]): number | null {
         hops,
         classSnapshot: cls.cls,
         classWhy: cls.why,
+        // 唤醒按 kind 自动；显式 --wake/--no-wake 才覆盖（与 `dia msg send` 同口径）
+        wake: has(argv, "--no-wake") ? false : has(argv, "--wake") ? true : undefined,
       });
       if (m.reply_to) { try { collab.markReplied(m.reply_to, m.id); } catch { /* 原消息可能已关闭/迁移 */ } }
       sent.push(m);

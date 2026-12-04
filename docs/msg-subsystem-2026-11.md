@@ -71,12 +71,17 @@ init() → session/load { sessionId, cwd, mcpServers: [] } → session/prompt
   | `reply` | 回复，不需要再叫醒对方 | `false` | `notified=opencode-api(queued)` |
 
   - **接收方忙（409 / `time.busy`）一律排队**：记 `E_API_BUSY` + `next_retry_at`，`attempts<3` 内指数退避；
-    转空闲后由 `dia job` 的 upkeep→retryDue 重投，**重投沿用原消息 kind**（不会因为「重试」把 `question` 降级成排队，反之亦然）。
+    转空闲后由 `dia job` 的 upkeep→retryDue 重投，**重投沿用原消息 kind / requires_reply**（不会因为「重试」把 `question` 降级成排队，反之亦然）。
+    现状：`question` 在对方忙时**最坏要等数分钟**才被唤醒（排队 + 退避，`attempts<3`；重投时机受 `dia job` 300s 粒度限制）。
+  - **优先级：显式覆盖 > `--requires-reply` > kind 规则**。`--requires-reply` 同样**隐含唤醒**（即使 kind 是 `notify`/`reply`），
+    但**保留原 kind**（不偷偷改成 `question`），来源记 `wake_by=requires-reply`；显式 `--no-wake` 仍可压过它。
+    普通 `dia msg reply` 建的是 `kind=reply, requires_reply=false`，**不会**因此唤醒对方。
   - `--wake` / `--no-wake` 只是**显式覆盖**（随消息持久化为 `wake:true|false`），一般不需要。
   - 投递日志：`~/.dia/collab/deliver/api-<msgid>.log`（逐次一行，与 `acp-auto-<id>.log` 同构）
     + `~/.dia/collab/log/deliver-YYYYMMDD.jsonl`（按天分文件，天然滚动；更长期轮转留 TODO）。只记元信息，不含正文。
   - 回执/复盘：`dia msg status <id> [--json]` 输出当前 `state / channel / attempts / next_retry_at` 与时间线
     （`created → send.accepted → inject.attempted → inject.verified|failed → delivered → exposed → acked → replied`，缺的跳过）。
+    api 通道**从未尝试**（mailbox-only / tmux）时 `resume` 显示 `-`，不要误读成「按 kind 决定不唤醒」。
 - **推送文本只有指针**（≤900B，永不含正文）：
 
   ```

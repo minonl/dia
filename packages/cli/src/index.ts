@@ -775,10 +775,6 @@ const RETIRED: Record<string, string> = {
   delivered: "传输层回写由 `dia msg deliver --transport acp|tmux` 自动完成，不需要手动 `delivered`",
 };
 /** 只改名不改语义的别名：直接转给新名字。 */
-// 历史：`msg status` 曾是 `show` 的别名。2026-12 起它变成真正的「状态 + 时间线」
-// （`show` 仍是完整快照）；旧别名保留会吃掉新子命令，所以这里不再映射。
-const ALIASES: Record<string, string> = {};
-
 function msgOutcome(m: collab.MessageV2, asJson: boolean, extra?: Record<string, unknown>): number {
   const nt = m.notify ? `\tnotified=${m.notify.channel}${m.notify.reason ? `(${m.notify.reason})` : ""}` : "";
   out(asJson
@@ -789,7 +785,7 @@ function msgOutcome(m: collab.MessageV2, asJson: boolean, extra?: Record<string,
 
 async function msgCli(argv: string[]): Promise<number> {
   const [rawSub, ...args] = argv;
-  const sub = rawSub && ALIASES[rawSub] ? ALIASES[rawSub] : rawSub;
+  const sub = rawSub;
   const asJson = has(args, "--json");
   if (!sub || sub === "help" || sub === "--help" || sub === "-h") {
     out(`dia msg —— 跨会话消息（单一存储：~/.dia/collab/，收件人一律是会话 id）
@@ -877,11 +873,13 @@ async function msgCli(argv: string[]): Promise<number> {
       const st = collab.status(id);
       if (asJson) { out(JSON.stringify(st, null, 1)); return 0; }
       out(`${st.id}\tstate=${st.state}\tchannel=${st.channel}\tattempts=${st.attempts}`);
-      out(`  kind=${st.kind}\tresume=${st.resume}(${st.wake_by})\t${st.from} → ${st.to}`);
+      const resumeDisp = st.resume === null ? "-" : `${st.resume}(${st.wake_by})`;
+      out(`  kind=${st.kind}\tresume=${resumeDisp}\t${st.from} → ${st.to}`);
       if (st.next_retry_at) out(`  next_retry_at=${st.next_retry_at}`);
       out(`  subject=${st.subject}`);
       out(`  timeline：`);
       for (const r of st.timeline) out(`    ${r.ts}  ${r.step}${r.detail ? `  ${r.detail}` : ""}`);
+      out(`  完整快照：dia msg show ${st.id}`);
       return 0;
     } catch (e: any) {
       err(e?.message || String(e));

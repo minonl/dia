@@ -14,9 +14,13 @@
   send 输出区分 `notified=opencode-api(woken)` 与 `(queued)`。
 - 投递日志：`collab/deliver/api-<msgid>.log`（逐次，与 acp-auto 同构）+ `collab/log/deliver-YYYYMMDD.jsonl`
   （按天分文件；更长期轮转留 TODO）。事件流 `inject.*` 增可选 `resume` 字段，便于复盘「先排队、后被唤醒」。
-- 新增 `dia msg status <id> [--json]`：状态（`state/channel/attempts/next_retry_at`）+ 时间线（只读，复用事件流）。
+- 新增 `dia msg status <id> [--json]`：状态（`state/channel/attempts/next_retry_at`）+ 时间线（只读，复用事件流）；
+  api 通道从未尝试（mailbox-only）时 `resume` 显示 `-`（不再误报 `resume=false(kind)`），人类可读输出末行提示 `完整快照：dia msg show <id>`。
   ⚠️ `msg status` 原为 `show` 的别名，现为独立子命令；完整快照仍用 `dia msg show <id>`。
-- 测试：`tests/msg-api-auto-wake.test.ts` 覆盖 kind 自动唤醒、忙时排队、重投沿用 kind、显式覆盖、status 时间线（假 bin，零联网）。
+- `--requires-reply` **隐含唤醒**（优先级：显式覆盖 > requires-reply > kind）：kind 仍是 `notify`/`reply` 不变，
+  `wake_by=requires-reply`；普通 `dia msg reply`（`requires_reply=false`）不受影响、仍只入队。
+- 已知限制（暂不修）：对方忙时 `question` 最坏等数分钟才唤醒（退避 + `dia job` 300s 粒度）。
+- 测试：`tests/msg-api-auto-wake.test.ts` 覆盖 kind 自动唤醒、忙时排队、重投沿用 kind、显式覆盖、requires-reply、status 时间线/-（假 bin，零联网）。
 - 通道优先级、`DIA_MSG_OPENCODE_API=auto|off|force`、失败回退 mailbox + `E_API_*`、`msg stats` 口径均未变。
 
 ## 0.3.2 — 2026-12-04

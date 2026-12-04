@@ -69,6 +69,7 @@ beforeEach(() => {
   chmodSync(join(root, "bin", "tmux"), 0o755);
   session("ses_b", "opencode");
   session("ses_s", "opencode");
+  session("ses_cli", "claude");
 });
 
 describe("唤醒按 kind 自动（用户无感）", () => {
@@ -185,6 +186,50 @@ describe("显式覆盖（一般不需要）", () => {
   });
 });
 
+describe("--requires-reply 隐含唤醒（保留原 kind）", () => {
+  test("notify + --requires-reply → woken，wake_by=requires-reply，kind 不被偷改", () => {
+    const r = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s", "--kind", "notify", "--requires-reply"]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("notified=opencode-api(woken)");
+    const m = inboxMsg(idOf(r.stdout));
+    expect(m.kind).toBe("notify");                       // 语义不漂移：仍是 notify
+    expect(m.requires_reply).toBe(true);
+    expect(m.wake).toBeUndefined();
+    expect(m.api_delivery.resume).toBe(true);
+    expect(m.api_delivery.wake_by).toBe("requires-reply");
+    expect(lines().at(-1)).toContain('"resume":true');
+  });
+
+  test("notify + --requires-reply + --no-wake → queued，wake_by=override（显式覆盖优先）", () => {
+    const r = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s", "--kind", "notify", "--requires-reply", "--no-wake"]);
+    expect(r.stdout).toContain("notified=opencode-api(queued)");
+    const m = inboxMsg(idOf(r.stdout));
+    expect(m.api_delivery.resume).toBe(false);
+    expect(m.api_delivery.wake_by).toBe("override");
+    expect(lines().at(-1)).toContain('"resume":false');
+  });
+
+  test("reply + --requires-reply → woken（显式要求回复）", () => {
+    const r = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s", "--kind", "reply", "--requires-reply"]);
+    expect(r.stdout).toContain("notified=opencode-api(woken)");
+    expect(inboxMsg(idOf(r.stdout)).api_delivery.wake_by).toBe("requires-reply");
+  });
+
+  test("普通 dia msg reply 仍是 queued（requires_reply=false，不唤醒对方）", () => {
+    const q = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "q", "--kind", "question"]);
+    const qid = idOf(q.stdout);
+    const rep = run(["msg", "reply", qid, "--body", "收到", "--session", "ses_b"]);
+    expect(rep.status).toBe(0);
+    const replyId = rep.stdout.split("\t")[0];
+    const m = JSON.parse(readFileSync(join(root, "collab", "inbox", "ses_s", `${replyId}.json`), "utf8"));
+    expect(m.kind).toBe("reply");
+    expect(m.requires_reply).toBe(false);
+    expect(m.api_delivery.resume).toBe(false);
+    expect(m.api_delivery.wake_by).toBe("kind");
+    expect(lines().at(-1)).toContain('"resume":false');
+  });
+});
+
 describe("dia msg status：状态 + 时间线（只读）", () => {
   test("时间线与真实事件一致（含 queued → 手动 woken 的转折）", () => {
     const send = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s", "--kind", "notify"]);
@@ -237,6 +282,20 @@ describe("dia msg status：状态 + 时间线（只读）", () => {
     expect(r.stdout).toContain("resume=true(kind)");
     expect(r.stdout).toContain("timeline");
     expect(r.stdout).toContain("created");
+    expect(r.stdout).toContain(`完整快照：dia msg show ${id}`);
+  });
+
+  test("mailbox-only（通道未尝试）不显示 resume=false(kind)：给 resume=- / null", () => {
+    const send = run(["msg", "send", "--to", "ses_cli", "--session", "ses_s", "--subject", "s"]);
+    expect(send.stdout).toContain("notified=mailbox-only(E_NO_CHANNEL)");
+    const id = idOf(send.stdout);
+    const st = JSON.parse(run(["msg", "status", id, "--json"]).stdout);
+    expect(st.resume).toBeNull();
+    expect(st.wake_by).toBeNull();
+    const human = run(["msg", "status", id]);
+    expect(human.status).toBe(0);
+    expect(human.stdout).toContain("resume=-");
+    expect(human.stdout).not.toContain("resume=false");
   });
 
   test("不存在的 id → exit 21 + E_NOT_FOUND", () => {

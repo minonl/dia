@@ -53,7 +53,7 @@ dia msg send --to <session_id> --subject "交接" --body-file ./handoff.md --kin
 
 - 消息优先级由你的**任务优先级**派生（不提供 `--priority`）；想更急就先把任务 prio 提上去。
 - 长正文用 `--body-file`；发送时正文会被**复制**进消息存储，源文件删除不影响。
-- 需要对方行动时，用 `--kind handoff` 或 `--requires-reply`，不要只发 `notify`。
+- 需要对方行动时，用 `--kind handoff` 或 `--requires-reply`，不要只发 `notify`；`--requires-reply` 会自动唤醒对方（kind 不变），不用额外加 `--wake`。
 - 同一 thread 回复用 `dia reply`，不要另起新 thread。
 - 同一 thread 往返 ≥3 次会拒绝，转人工。
 

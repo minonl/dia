@@ -144,12 +144,29 @@ export function wakeForKind(kind: string): boolean {
   return kind === "question" || kind === "handoff";
 }
 
+/** 唤醒决定的来源：显式覆盖 / `--requires-reply` / kind 规则（按优先级）。 */
+export type WakeBy = "override" | "requires-reply" | "kind";
+
+export interface WakeDecision {
+  /** 最终 `resume` */
+  wake: boolean;
+  /** 为什么这么定（写进 `api_delivery.wake_by` 与 `dia msg status`） */
+  by: WakeBy;
+}
+
 /**
- * 最终 resume：显式覆盖（`--wake` / `--no-wake`，随消息持久化为 `wake:true|false`）优先，
- * 否则回落到 kind 规则。重投沿用原消息的 kind，所以不会因为「重试」把唤醒语义改掉。
+ * 最终唤醒决定，优先级：**显式覆盖 > `--requires-reply` > kind 规则**。
+ *   · `--wake` / `--no-wake` → override（`--no-wake` 可压过 requires-reply）
+ *   · `requires_reply:true`（且 kind 本身不唤醒）→ 唤醒，但**保留原 kind**，来源记 `requires-reply`
+ *     （用户心智：我要求对方回复，就该叫醒对方；不偷偷把 notify 改成 question）
+ *   · question / handoff → kind 规则唤醒；notify / reply → 只入队
+ * 注意：`dia msg reply` 建的是 `kind=reply, requires_reply=false`，所以普通回复不会被唤醒。
  */
-export function resolveWake(kind: string, override?: boolean): boolean {
-  return typeof override === "boolean" ? override : wakeForKind(kind);
+export function decideWake(kind: string, opts: { override?: boolean; requiresReply?: boolean } = {}): WakeDecision {
+  if (typeof opts.override === "boolean") return { wake: opts.override, by: "override" };
+  if (wakeForKind(kind)) return { wake: true, by: "kind" };
+  if (opts.requiresReply) return { wake: true, by: "requires-reply" };
+  return { wake: false, by: "kind" };
 }
 
 export interface DeliverOptions {

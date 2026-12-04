@@ -14,7 +14,7 @@ import * as paths from "./paths.ts";
 import * as trace from "./trace.ts";
 import * as msgEvents from "./msg-events.ts";
 import { paneBinding, pushPointer } from "./tmux.ts";
-import { apiChannelMode, apiEligible, deliverViaApi, resolveWake, type ApiFailureCode } from "./msg-api.ts";
+import { apiChannelMode, apiEligible, decideWake, deliverViaApi, type ApiFailureCode, type WakeBy } from "./msg-api.ts";
 
 export type Kind = "question" | "handoff" | "notify" | "reply";
 export type State = "pending" | "delivered" | "acked" | "replied" | "needs_info" | "closed" | "escalated";
@@ -87,8 +87,8 @@ export interface MessageV2 {
   notify?: { channel: "tmux" | "webhook" | "acp" | "opencode-api" | "mailbox-only"; reason?: string };
   /** opencode-api 成功入队的时间（**仅可观测**；去重靠 `injected_at`，不靠这个字段） */
   api_queued_at?: string;
-  /** api 投递元信息：resume=false 只入队、不唤醒，token 不涨；wake_by 说明 resume 来自 kind 规则还是显式覆盖 */
-  api_delivery?: { resume: boolean; at: string; message_id?: string; duration_ms?: number; wake_by?: "kind" | "override" };
+  /** api 投递元信息：resume=false 只入队、不唤醒，token 不涨；wake_by 说明 resume 来自 kind / requires-reply / 显式覆盖 */
+  api_delivery?: { resume: boolean; at: string; message_id?: string; duration_ms?: number; wake_by?: WakeBy };
   /** 唤醒的**显式覆盖**：`--wake` 落 true / `--no-wake` 落 false；**缺省 = 按 kind 自动**（老消息无此键） */
   wake?: boolean;
   /** 投递尝试（P2：重投/复盘用） */
@@ -631,15 +631,15 @@ function tryWebhook(msg: MessageV2, url: string): MessageV2 {
 }
 
 /** 第 4 通道：opencode 后台 server 的 session prompt API（一次同步 spawn，100–300ms）。
- *  `resume` 由「显式覆盖（`--wake`/`--no-wake`）> kind 规则」决定（`resolveWake`）：
- *  question/handoff 唤醒，notify/reply 只入队。重投沿用原消息 kind，不因重试被降级成排队。
+ *  `resume` 由「显式覆盖 > `--requires-reply` > kind 规则」决定（`decideWake`）：
+ *  question/handoff 唤醒，notify/reply 只入队；`--requires-reply` 也能唤醒但保留原 kind。
+ *  重投沿用原消息 kind / requires_reply，不因重试被降级成排队。
  *  失败（无 server / 404 / 409 / 超时 / 输出不可信）一律回退 mailbox-only 并记 `inject.failed(E_API_*)`，
  *  与 webhook 通道的行为一致：**绝不阻断 send**。 */
 function tryOpencodeApi(msg: MessageV2, rec: SessionRecord): MessageV2 {
   const attempt = (msg.attempts || 0) + 1;
   const override = typeof msg.wake === "boolean" ? msg.wake : undefined;
-  const wake = resolveWake(msg.kind, override);
-  const wakeBy: "kind" | "override" = override === undefined ? "kind" : "override";
+  const { wake, by: wakeBy } = decideWake(msg.kind, { override, requiresReply: msg.requires_reply === true });
   trace.fact({ event: "inject.attempted", msg_id: msg.id, thread_id: msg.thread_id, transport: "opencode-api", attempt, resume: wake });
   const r = deliverViaApi(msg, { wake });
   logApiDelivery(msg, attempt, r, wake, wakeBy);
@@ -675,7 +675,7 @@ function tryOpencodeApi(msg: MessageV2, rec: SessionRecord): MessageV2 {
  */
 function logApiDelivery(
   msg: MessageV2, attempt: number, r: ReturnType<typeof deliverViaApi>,
-  wake: boolean, wakeBy: "kind" | "override",
+  wake: boolean, wakeBy: WakeBy,
 ): void {
   const at = now();
   const resume = r.resume ?? wake;
@@ -716,7 +716,8 @@ export function deliverApi(
     const code: ApiFailureCode = el.reason || "E_NO_CHANNEL";
     const attempt = (hit.msg.attempts || 0) + 1;
     const override = opts.wake !== undefined ? opts.wake : (typeof hit.msg.wake === "boolean" ? hit.msg.wake : undefined);
-    logApiDelivery(hit.msg, attempt, { ok: false, code }, resolveWake(hit.msg.kind, override), override === undefined ? "kind" : "override");
+    const d = decideWake(hit.msg.kind, { override, requiresReply: hit.msg.requires_reply === true });
+    logApiDelivery(hit.msg, attempt, { ok: false, code }, d.wake, d.by);
     trace.fact({ event: "inject.failed", msg_id: id, thread_id: hit.msg.thread_id, transport: "opencode-api", attempt, error_code: code });
     return { id, session: sid, ok: false, channel: "mailbox-only", reason: code };
   }
@@ -785,9 +786,10 @@ export interface MessageStatus {
   next_retry_at?: string;
   created_at: string;
   injected_at?: string;
-  /** 下次/本次投递的唤醒决定（api 通道才有意义）：resume=true 唤醒，false 只入队 */
-  resume: boolean;
-  wake_by: "kind" | "override";
+  /** 下次/本次投递的唤醒决定（仅 opencode-api 通道尝试过时才有值）：true 唤醒，false 只入队；
+   *  `null` = 该通道从未尝试（如 mailbox-only / tmux），别误读成「按 kind 决定不唤醒」 */
+  resume: boolean | null;
+  wake_by: WakeBy | null;
   timeline: StatusRow[];
 }
 
@@ -813,7 +815,10 @@ export function status(id: string): MessageStatus {
   }
   const lastInject = [...evs].reverse().find((e) => !!e.transport);
   const override = typeof m.wake === "boolean" ? m.wake : undefined;
-  const wakeBy: "kind" | "override" = m.api_delivery?.wake_by ?? (override === undefined ? "kind" : "override");
+  // 唤醒决定只在「api 通道真的尝试过」时才有意义：mailbox-only / tmux 消息显示 `-`，
+  // 否则会被误读成「按 kind 决定不唤醒」。
+  const apiTried = !!m.api_delivery || evs.some((e) => e.transport === "opencode-api");
+  const d = decideWake(m.kind, { override, requiresReply: m.requires_reply === true });
   return {
     id: m.id,
     state: m.state,
@@ -826,8 +831,8 @@ export function status(id: string): MessageStatus {
     next_retry_at: m.next_retry_at,
     created_at: m.created_at,
     injected_at: m.injected_at,
-    resume: m.api_delivery?.resume ?? resolveWake(m.kind, override),
-    wake_by: wakeBy,
+    resume: apiTried ? (m.api_delivery?.resume ?? d.wake) : null,
+    wake_by: apiTried ? (m.api_delivery?.wake_by ?? d.by) : null,
     timeline,
   };
 }

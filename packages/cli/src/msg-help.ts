@@ -11,7 +11,7 @@ export const MSG_HELP = `dia msg —— 跨会话消息（单一存储：~/.dia/
   dia msg inbox [--unread] [--all] [--expose] [--json]
   dia msg show <id> [--json]
   dia msg status <id> [--json]          # 单条状态 + 时间线（只读）
-  dia msg ack <id> | dia msg reply <id> --body B | dia msg close <id> --reason R
+  dia msg ack <id> | dia msg reply <id> --body B [--new-thread] | dia msg close <id> --reason R
   dia msg deliver <ses_id> <id> [--transport file|tmux|acp|opencode-api] [--wait] [--wake|--no-wake]   # 显式重投（默认异步）
   dia msg trace <id> [--json] | dia msg stats [--since 7d] | dia msg seen <id…>
   dia msg migrate [--dry-run|--apply]   # 旧 ~/.dia/msg → ~/.dia/collab/inbox（默认只报告）
@@ -24,6 +24,8 @@ export const MSG_HELP = `dia msg —— 跨会话消息（单一存储：~/.dia/
       只有想临时改这一条的行为时才显式覆盖（随消息持久化，重投沿用）。
       唤醒闸门在**选通道之前**生效：不需要唤醒的消息会跳过 tmux/ACP（它们只能靠提交送达），
       只走 opencode-api(resume:false) 或 mailbox；跳过会记 inject.skipped(skip_reason=kind)。
+  thread 满 3 次往返后 reply 会被拒绝（exit 2 + 指引）：新开线程或加 --new-thread 自动续
+      （新 subject 前缀「续 <原 thread id>」，refs.continued_from 指回原 thread）。
 
   通道顺序 tmux → ACP → webhook → opencode-api → mailbox-only；降级 mailbox-only 不丢消息（还在 inbox）。
   排查：dia msg status <id> / dia msg trace <id>（notified=(woken|queued)）；主题全文：dia guide msg

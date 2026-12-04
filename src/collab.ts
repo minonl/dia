@@ -981,6 +981,13 @@ export interface MessageStatus {
   state: State;
   kind: Kind;
   subject: string;
+  /** 线程与位置（`续接` 关系靠它 + refs 看出来） */
+  thread_id: string;
+  seq: number;
+  /** 消息 refs（如续接时的 `continued_from`）——原样给出，便于串起被续的原线程 */
+  refs?: Record<string, string>;
+  /** 若这是「满 3 次后新开」的续接消息：原 thread id（= refs.continued_from 的便捷副本） */
+  continued_from?: string;
   from: string;
   to: string;
   /** 当前在用/上次尝试的通道（已注入 → msg.transport；否则取最后一次带 transport 的事件；都没有 = mailbox） */
@@ -1028,6 +1035,10 @@ export function status(id: string): MessageStatus {
     state: m.state,
     kind: m.kind,
     subject: m.subject,
+    thread_id: m.thread_id,
+    seq: m.seq,
+    refs: m.refs,
+    continued_from: m.refs?.continued_from,
     from: m.from.session_id,
     to: m.to.session_id,
     channel: m.injected_at ? m.transport : (lastInject?.transport || "mailbox"),
@@ -1260,7 +1271,19 @@ export function ack(sessionId: string, id: string): MessageV2 {
   return burn(m.to.session_id, id, "acked");
 }
 
-export function reply(sessionId: string, id: string, body: string, refs?: Record<string, string>): { reply: MessageV2; original: MessageV2 } {
+/** thread 往返上限（超过就拒绝继续 reply）。 */
+export const MAX_THREAD_HOPS = 3;
+
+/** `--new-thread` 的续接 refs：把新线程指回被续的原线程（`dia msg status` 靠它看出续接关系）。 */
+export const CONTINUED_FROM_REF = "continued_from";
+
+export function reply(
+  sessionId: string,
+  id: string,
+  body: string,
+  refs?: Record<string, string>,
+  opts: { newThread?: boolean } = {},
+): { reply: MessageV2; original: MessageV2 } {
   const idNorm = normalizeSessionId(sessionId);
   return withLock(`reply-${idNorm}-${id}`, () => {
     const hit = findIn(idNorm, id);
@@ -1268,19 +1291,26 @@ export function reply(sessionId: string, id: string, body: string, refs?: Record
     const o = hit.msg;
     if (o.legacy) throw new Error(`E_LEGACY: ${id} 是迁移的旧消息，无法回复`);
     if (o.state === "replied" || o.state === "closed") throw new Error(`E_STATE: ${id} 已是 ${o.state}，不能重复回复`);
-    if (o.hops >= 3) throw new Error("E_HOPS: 同一 thread 已往返 3 次，转人工");
+    // 满 3 次往返：默认**明确拒绝**（E_HOPS，CLI 走 exit 2 + 中文指引），`--new-thread` 才自动续一个新线程。
+    // 注意：拒绝必须发生在 send 之前 —— 以前这里是裸 throw，CLI 侧没有专用退出码/指引，
+    // 发送方会误以为已回复（#290）。
+    const full = o.hops >= MAX_THREAD_HOPS;
+    if (full && !opts.newThread) throw new Error(`E_HOPS: 同一 thread 已往返 ${MAX_THREAD_HOPS} 次，转人工（或 --new-thread 自动续）`);
     const maxHops = Math.max(o.hops, ...threadMessages(o.thread_id).map((m) => m.hops));
     const r = send({
       from: idNorm,
       to: o.from.session_id,
       kind: "reply",
-      subject: `Re: ${o.subject}`,
+      // 续接：新 subject 带原 thread id（便于人肉串起来），hops 归零（新线程重新计数）
+      subject: full ? `续 ${o.thread_id} Re: ${o.subject}` : `Re: ${o.subject}`,
       body,
-      refs: { ...(o.refs || {}), ...(refs || {}) },
+      refs: full
+        ? { ...(o.refs || {}), ...(refs || {}), [CONTINUED_FROM_REF]: o.thread_id, continued_from_msg: o.id }
+        : { ...(o.refs || {}), ...(refs || {}) },
       requiresReply: false,
-      threadId: o.thread_id,
+      threadId: full ? undefined : o.thread_id,
       replyTo: o.id,
-      hops: maxHops + 1,
+      hops: full ? 0 : maxHops + 1,
     });
     const original = mutate(idNorm, id, (m) => {
       touchDelivered(m);

@@ -58,11 +58,15 @@ commands:
 ## 4. 对方忙的时候会怎样（排队 + 退避）
 
 - 目标会话正在跑（409 / `time.busy`）→ 消息**入队**，记 `E_API_BUSY` + `next_retry_at`；
-- `attempts < 3` 指数退避重投，重投**沿用原 kind**（不会把 `question` 降级成排队，反之亦然）；
-- **需要唤醒**的消息（`question` / `handoff` / `--requires-reply`）忙时会起一个 detached 短重试
-  `dia msg retry-soon <id>`：15s → 30s → 60s（±20% jitter），最多 3 轮、总 TTL 120s；
-  成功即写 `inject.verified` + `injected_at` 并退出，用尽仍失败就交回 `dia job` 的常规重试；
-- `notify` / `reply` 忙时**不拉任何进程**（只告知的消息没必要尽快叫醒）；
+- **需要唤醒**的消息（`question` / `handoff` / `--requires-reply` / `--wake`）：重投上限按**时间**（TTL，默认 4h），
+  **不**受 `attempts` 次数限制 —— 接收方忙几轮不会让急消息永久躺死；退避封顶 600s；
+- `notify` / `reply`：维持 `attempts < 3` 的次数预算（只告知的消息不值得无限重投）；
+- 忙时的快车道：detached 短重试 `dia msg retry-soon <id>`（15s → 30s → 60s、±20% jitter、最多 3 轮、TTL 120s）；
+  它和 `dia job` 共用一把 `deliver-<id>.lock`，**同一条消息只会被投一次**（不会 2 次 verified / 烧两份 token）；
+- **放弃要可见**：TTL 或次数预算用尽 → 事件 `inject.exhausted`（`attempts` / `last_error` / `ttl_ms`）+
+  `dia msg status` 显示 `exhausted=1(ttl|attempts)` + 给发送方发一条「未送达」回执（`kind=notify`）；
+- **未送达的消息不焚正文**：超时升级只把状态标 `escalated`，正文保留（已送达过的仍按原逻辑焚），
+  随时可以人工抢救 `dia msg deliver <ses_id> <id> --transport opencode-api --wake`；
 - 入队 ≠ 丢：消息已在对方 inbox，对方开工（或你 `dia msg deliver` 显式重投）就能读到。
 
 ## 5. 通道顺序：为什么本机曾经全是 mailbox-only

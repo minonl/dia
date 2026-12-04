@@ -30,6 +30,7 @@ const MIRROR: Record<string, Level> = {
   "inject.failed": "info",
   "inject.skipped": "debug",
   "inject.retry_soon": "debug",
+  "inject.exhausted": "warn",
   "read.observed": "debug",
   "context.exposed": "debug",
   acked: "info",
@@ -62,6 +63,7 @@ export function fact(e: TraceFact): void {
       attempt: event.attempt,
       error: event.error_code,
       ...(event.skip_reason ? { skip_reason: event.skip_reason } : {}),
+      ...(event.exhaust_reason ? { exhaust_reason: event.exhaust_reason } : {}),
       latency_ms: event.latency_ms,
       note,
     });

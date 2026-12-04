@@ -10,7 +10,7 @@ import * as paths from "./paths.ts";
 export type EventName =
   | "send.accepted" | "send.failed"
   | "inject.attempted" | "inject.failed" | "inject.verified"
-  | "inject.skipped" | "inject.retry_soon"
+  | "inject.skipped" | "inject.retry_soon" | "inject.exhausted"
   | "read.observed" | "context.exposed"
   | "acked" | "replied" | "closed" | "escalated" | "deliver.uncertain";
 
@@ -31,6 +31,10 @@ export interface MsgEvent {
   /** 通道被**主动跳过**的原因（目前只有 `kind`：唤醒闸门判定「只告知」，tmux/ACP 只能靠提交送达 → 不注入）。
    *  有这个字段才解释得清「有 pane 却没走 tmux」不是通道坏了。 */
   skip_reason?: string;
+  /** 放弃投递的原因（`inject.exhausted`）：`attempts`（次数预算）/ `ttl`（硬 TTL） */
+  exhaust_reason?: string;
+  /** 放弃时用的 TTL（`inject.exhausted`，仅 ttl 口径写） */
+  ttl_ms?: number;
   latency_ms?: number;
   /** 汇总事件的补充说明（如 `scanned=822 burned=606`）；逐消息事件不写 */
   note?: string;
@@ -75,6 +79,8 @@ export function timeline(id: string): TraceRow[] {
       e.attempt !== undefined ? `attempt=${e.attempt}` : "",
       e.resume !== undefined ? `resume=${e.resume}` : "",
       e.skip_reason ? `skip_reason=${e.skip_reason}` : "",
+      e.exhaust_reason ? `exhaust_reason=${e.exhaust_reason}` : "",
+      e.ttl_ms !== undefined ? `ttl_ms=${e.ttl_ms}` : "",
       e.error_code ? `error=${e.error_code}` : "",
       e.latency_ms !== undefined ? `latency=${e.latency_ms}ms` : "",
       e.to_state ? `state=${e.to_state}` : "",

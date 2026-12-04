@@ -46,6 +46,37 @@
   自动重渲染会覆盖宿主产物，备份目录是唯一能回滚的东西；
 - `docs/guide/msg.md` §2 的等价命令列补上 `dia msg status`，并同步唤醒闸门 / 短重试 / `--new-thread` 的说明（`bun run guide:gen`）。
 
+### fix(msg): P1/P2 —— 急消息不再因 attempts 上限躺死；job 与短重试不再双投
+
+验证位对 #291 的复核结论（两条都是真问题）：
+
+**P1（急消息永久躺死 + 正文被焚）**
+
+- `retryDue()`：**需要唤醒**的消息（question/handoff/`--requires-reply`/`--wake`）改为**按时间 TTL 重投**
+  （默认 4h，`DIA_MSG_TTL_MS` 可调），不再受 `attempts>=3` 约束；退避封顶仍是 600s。
+  `notify`/`reply` 保持 `attempts<3` 的预算口径。修复前：接收方忙 3 轮（约 1.75 分钟）后 `dia msg retry`
+  输出 `(nothing to retry)`，即使对方已空闲也永远不再投。
+- **放弃可见**：任一比例用尽（次数 / TTL）→ 事件 `inject.exhausted`（`attempts`/`last_error`/`exhaust_reason`/`ttl_ms`）
+  + 消息字段 `exhausted_at`/`exhausted_reason`，`dia msg status` 显示 `exhausted=1(ttl|attempts)` 并给出抢救命令
+  + 给**发送方**发一条 `kind=notify` 的「[未送达] …」回执（`refs.exhausted_notice` 防套娃）。
+- **未送达不焚正文**：`escalateDue()` 焚正文前判断 `injected_at` —— 从未送达的消息只标 `escalated`、正文保留；
+  已送达过的仍按原逻辑焚（`burn_reason=timeout`），避免「没送到 + 30 分钟后正文没了」无法抢救。
+  另外：未送达但已 `escalated` 的唤醒类消息仍继续重投到 TTL（升级只是催人，不等于送达）。
+
+**P2（job 与短重试双投）**
+
+- 新增**投递互斥** `collab/deliver/deliver-<id>.lock`（`withDeliveryClaim`，O_EXCL + pid 存活判定）：
+  `retryDue()` 与 `retrySoon()` 在**真正投递**这一步共用它，拿不到就跳过 → 同一条消息只会产生 1 次
+  `inject.verified`（反证：临时关掉 claim 时用例立刻变成 2 次）。
+- `retrySoon()` 每轮 sleep 之后**再读一次** `injected_at`（已送达就退出），不再只看入口那一瞬。
+- 没有用 `retry-<id>.lock` 去「跳过 job」：那会让 job 被一个正在 sleep 的 short-retry 饿死（最长 120s），
+  又回到 P1 的「急消息等死」；真正需要互斥的是投递动作本身，不是排队状态。
+
+测试：`tests/msg-retry-drain.test.ts`（question 连续 409 ≥3 次后 `dia msg retry` 仍能投递成功；
+一直 409 到 TTL → `inject.exhausted` + `status exhausted` + 发送方回执 + 正文仍在；
+已送达升级仍焚正文；`dia msg retry` 与 `retry-soon` 并发 → 恰好 1 次 `inject.verified`；
+两个 `retry-soon` 并发 → 第二个 `E_LOCKED`）。`tests/msg-burn.test.ts` 的升级用例补充「未送达不焚」守卫断言。
+
 ### fix(guide): 升级迁移（`postinstall`/`update` 重渲染）+ msg 唤醒说明 + `--help` 同源 + 二级命令自检
 
 验证位对 PR #289 的阻塞项修复（agent md 注入索引块后，存量安装一升级 `--check`/`verify` 就红）：

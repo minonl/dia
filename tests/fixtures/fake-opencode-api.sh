@@ -15,6 +15,11 @@ case "${FAKE_API_SCENARIO:-ok}" in
     printf '"type":"user","payload":{"text":"queued"},"delivery":"queue"}}\n'
     exit 0 ;;
   409) printf '{"_tag":"ConflictError","message":"session busy"}\nHTTP 409 Conflict\n'; exit 1 ;;
+  slow-ok)
+    # 慢成功：给「job 与 short-retry 并发投同一条消息」用例留出竞争窗口（持锁期间另一个必然撞锁）
+    sleep "${FAKE_API_SLEEP:-0.5}"
+    printf '{"data":{"id":"msg_fake0001abcdef","sessionID":"ses_fake","type":"user","payload":{"text":"queued"},"delivery":"queue"}}\n'
+    exit 0 ;;
   busy-then-ok)
     # 第一次 409（写 FAKE_API_STATE 标记），之后 ok —— 给「短重试（retry-soon）」用例造「先忙后通」
     if [ -n "$FAKE_API_STATE" ] && [ -f "$FAKE_API_STATE" ]; then

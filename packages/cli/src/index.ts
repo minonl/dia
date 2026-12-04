@@ -869,7 +869,8 @@ async function msgCli(argv: string[]): Promise<number> {
     try {
       const st = collab.status(id);
       if (asJson) { out(JSON.stringify(st, null, 1)); return 0; }
-      out(`${st.id}\tstate=${st.state}\tchannel=${st.channel}\tattempts=${st.attempts}`);
+      out(`${st.id}\tstate=${st.state}\tchannel=${st.channel}\tattempts=${st.attempts}${st.exhausted ? `\texhausted=1(${st.exhausted_reason}${st.last_error ? `, ${st.last_error}` : ""})` : ""}`);
+      if (st.exhausted) out(`  ⚠ 投递已放弃（${st.exhausted_reason === "ttl" ? "超过 TTL" : "重试次数用尽"}）：正文保留，可人工抢救 dia msg deliver ${st.to} ${st.id} --transport opencode-api --wake`);
       out(`  thread=${st.thread_id}#${st.seq}${st.continued_from ? `\t续接自=${st.continued_from}` : ""}`);
       if (st.refs && Object.keys(st.refs).length) out(`  refs=${Object.entries(st.refs).map(([k, v]) => `${k}=${v}`).join(" ")}`);
       const resumeDisp = st.resume === null ? "-" : `${st.resume}(${st.wake_by})`;

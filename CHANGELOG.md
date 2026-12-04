@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+（暂无）
+
+## 0.3.3 — 2026-12-04
+
 ### feat(msg): 唤醒按 kind 自动 —— 发送方不再需要知道 `--wake` / 通道
 
 - `opencode-api` 通道的 `resume` 由「显式覆盖 > kind 规则」决定（`msg-api.ts: wakeForKind/resolveWake`）：

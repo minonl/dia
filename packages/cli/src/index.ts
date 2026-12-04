@@ -776,6 +776,9 @@ const RETIRED: Record<string, string> = {
   agents: "用 `dia collab board` / `dia agents list`（后者查的是注册表，不是消息目录）",
   delivered: "传输层回写由 `dia msg deliver --transport acp|tmux` 自动完成，不需要手动 `delivered`",
 };
+/** thread 满 3 次往返时的统一指引（stdout，exit 2；#290 之前这里是「静默拒绝」）。 */
+const THREAD_FULL_HINT = "该 thread 已满 3 次往返，请新开线程或转人工（可加 --new-thread 自动续）";
+
 /** 只改名不改语义的别名：直接转给新名字。 */
 function msgOutcome(m: collab.MessageV2, asJson: boolean, extra?: Record<string, unknown>): number {
   const nt = m.notify ? `\tnotified=${m.notify.channel}${m.notify.reason ? `(${m.notify.reason})` : ""}` : "";
@@ -836,6 +839,15 @@ async function msgCli(argv: string[]): Promise<number> {
     if (!r.ok) err(`E_ACP_NOTIFY: ${r.reason}`);
     return r.ok ? 0 : 1;
   }
+  if (sub === collab.RETRY_SOON_ENTRY) {
+    // 内部子命令（也允许手动跑一次）：`E_API_BUSY` 后的短重试，15s→30s→60s，成功即写 inject.verified/injected_at。
+    const id = positional(args)[0];
+    if (!id) { err(`usage: dia msg ${collab.RETRY_SOON_ENTRY} <id>`); return 2; }
+    const r = await collab.retrySoon(id);
+    if (asJson) { out(JSON.stringify(r, null, 1)); return r.ok ? 0 : 1; }
+    out(`${id}\tretry-soon ok=${r.ok} attempts=${r.attempts}${r.reason ? ` reason=${r.reason}` : ""}`);
+    return r.ok ? 0 : 1;
+  }
   if (sub === "dsh") {
     const act = positional(args)[0] || "check";
     const profile = flag(args, "--profile");
@@ -857,7 +869,10 @@ async function msgCli(argv: string[]): Promise<number> {
     try {
       const st = collab.status(id);
       if (asJson) { out(JSON.stringify(st, null, 1)); return 0; }
-      out(`${st.id}\tstate=${st.state}\tchannel=${st.channel}\tattempts=${st.attempts}`);
+      out(`${st.id}\tstate=${st.state}\tchannel=${st.channel}\tattempts=${st.attempts}${st.exhausted ? `\texhausted=1(${st.exhausted_reason}${st.last_error ? `, ${st.last_error}` : ""})` : ""}`);
+      if (st.exhausted) out(`  ⚠ 投递已放弃（${st.exhausted_reason === "ttl" ? "超过 TTL" : "重试次数用尽"}）：正文保留，可人工抢救 dia msg deliver ${st.to} ${st.id} --transport opencode-api --wake`);
+      out(`  thread=${st.thread_id}#${st.seq}${st.continued_from ? `\t续接自=${st.continued_from}` : ""}`);
+      if (st.refs && Object.keys(st.refs).length) out(`  refs=${Object.entries(st.refs).map(([k, v]) => `${k}=${v}`).join(" ")}`);
       const resumeDisp = st.resume === null ? "-" : `${st.resume}(${st.wake_by})`;
       out(`  kind=${st.kind}\tresume=${resumeDisp}\t${st.from} → ${st.to}`);
       if (st.next_retry_at) out(`  next_retry_at=${st.next_retry_at}`);
@@ -1020,7 +1035,8 @@ async function msgCli(argv: string[]): Promise<number> {
     if (sub === "ack" || sub === "reply" || sub === "close" || sub === "show") {
       // 旧形态是 `ack <agent> <id>`；现在只接受 <id>（会话由 --session/DIA_SESSION_ID 决定）。
       // 多出来的第二个位置参数一定是旧写法 → 明确报错，不猜哪个是 id。
-      const posArgs = positional(args);
+      // 布尔开关要登记：`reply <id> --new-thread --body x` 里 --new-thread 不吃下一个 token
+      const posArgs = positional(args, new Set(["--new-thread", "--json"]));
       if (posArgs.length > 1) {
         err(`E_USAGE: dia msg ${sub} 只接受 <id>（会话由 --session/DIA_SESSION_ID 决定），收到 ${JSON.stringify(posArgs)}`);
         return 2;
@@ -1484,10 +1500,12 @@ async function collabCli(argv: string[]): Promise<number> {
       return 0;
     }
     if (sub === "reply") {
-      const id = positional(args)[0];
+      const id = positional(args, new Set(["--new-thread", "--json"]))[0];
       const body = flag(args, "--body") ?? (flag(args, "--body-file") ? readFileSync(flag(args, "--body-file")!, "utf8") : undefined);
-      if (!id || body === undefined) { err("usage: dia reply <id> --body B|--body-file F [--session S]"); return 2; }
-      const r = collab.reply(collab.resolveSessionId(session), id, body, Object.keys(refs).length ? refs : undefined);
+      if (!id || body === undefined) { err("usage: dia reply <id> --body B|--body-file F [--session S] [--new-thread]"); return 2; }
+      const r = collab.reply(collab.resolveSessionId(session), id, body, Object.keys(refs).length ? refs : undefined, {
+        newThread: has(args, "--new-thread"),
+      });
       out(asJson ? JSON.stringify(r) : `${r.reply.id}\t${r.reply.thread_id}#${r.reply.seq}\t${r.reply.from.session_id} → ${r.reply.to.session_id}`);
       return 0;
     }
@@ -1509,6 +1527,9 @@ async function collabCli(argv: string[]): Promise<number> {
     }
   } catch (e: any) {
     const m = e?.message || String(e);
+    // #290：thread 满 3 次往返的拒绝必须**明确**（exit 2 + stdout 中文指引），
+    // 不能混进 E_STATE/E_RECIPIENT 那类 22 里让发送方以为「已经回复了」。
+    if (m.startsWith("E_HOPS")) { out(THREAD_FULL_HINT); err(m); return 2; }
     err(m);
     if (m.startsWith("E_NOT_FOUND")) return 21;
     if (m.startsWith("E_STATE") || m.startsWith("E_HOPS") || m.startsWith("E_RECIPIENT")) return 22;
@@ -2479,6 +2500,9 @@ export async function main(rawArgv: string[]): Promise<number> {
       const mig = persona.migrateRendered();
       const done = mig.filter((m) => m.action === "rendered");
       if (!quiet && done.length) out(`postinstall: 已重渲染 ${done.length} 个 persona（升级迁移）：${done.map((m) => m.id).join(", ")}`);
+      // 备份目录必须打印：升级迁移会自动覆盖宿主产物，用户唯一能回滚的就是这里（验证位提的）。
+      // `--quiet`（npm 安装时）仍然闭嘴：那里只允许机器可判的安静输出。
+      if (!quiet) for (const m of done) for (const b of m.backups ?? []) out(`postinstall: ${m.id} 覆盖前备份 → ${b}`);
       for (const m of mig) if (m.action === "error" && !quiet) err(`postinstall: ${m.id} 重渲染跳过（${m.error}）`);
     } catch (e: any) {
       if (!quiet) err(`postinstall: 渲染迁移跳过（${e?.message || e}）`);

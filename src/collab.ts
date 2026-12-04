@@ -34,6 +34,16 @@ const UNDELIVERABLE_GRACE_MS = 10 * 60_000;
 const SESSION_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 /** ACP 后台通知子命令（`dia msg notify-acp <session> <id>`）：由 startAcpNotify spawn，不面向用户。 */
 export const ACP_NOTIFY_ENTRY = "notify-acp";
+/** 短重试子命令（`dia msg retry-soon <id>`）：由 spawnRetrySoon 拉起，用户也可手动跑一次。 */
+export const RETRY_SOON_ENTRY = "retry-soon";
+
+/** 短重试节奏：15s → 30s → 60s（每条各自 ±20% jitter），总 TTL 120s。
+ *  为什么需要：`E_API_BUSY` 之后只靠 `dia job`（300s 粒度）时，question/handoff 最坏要等数分钟才把人叫醒。 */
+export const RETRY_SOON_DELAYS_MS = [15_000, 30_000, 60_000];
+export const RETRY_SOON_TTL_MS = 120_000;
+/** 总尝试上限：与 `retryDue()` 的 `max` 同一口径（attempts>=3 时 dia job 也不再重投），
+ *  避免短重试把消息的尝试次数刷超、反而让常规重投彻底失效。 */
+export const RETRY_SOON_MAX_ATTEMPTS = 3;
 
 export interface ActorRef {
   session_id: string;
@@ -95,6 +105,13 @@ export interface MessageV2 {
   attempts?: number;
   last_attempt_at?: string;
   next_retry_at?: string;
+  /** 最后一次失败的错误码（`inject.exhausted` 里要能说清「为什么放弃了」） */
+  last_error?: string;
+  /** 放弃投递的时间：重投次数预算或 TTL 用尽后由 `retryDue` 写入。
+   *  一旦写入，常规重投不再挑这条（但人工 `dia msg deliver` 仍可抢救，正文也不会被焚）。 */
+  exhausted_at?: string;
+  /** 为什么放弃：`attempts`（次数预算）/ `ttl`（硬 TTL） */
+  exhausted_reason?: string;
   escalated_at?: string;
   /** 正文即焚：清空 body 的时间（老消息无此键） */
   burned_at?: string;
@@ -473,13 +490,37 @@ function recordAttempt(msg: MessageV2, attempt: number, errorCode?: string) {
   if (!hit || hit.msg.legacy) return;
   hit.msg.attempts = attempt;
   hit.msg.last_attempt_at = now();
-  if (errorCode) hit.msg.next_retry_at = new Date(Date.now() + Math.min(600_000, 60_000 * 2 ** (attempt - 1))).toISOString();
-  else delete hit.msg.next_retry_at;
+  if (errorCode) {
+    hit.msg.last_error = errorCode;
+    hit.msg.next_retry_at = new Date(Date.now() + Math.min(600_000, 60_000 * 2 ** (attempt - 1))).toISOString();
+  } else {
+    delete hit.msg.next_retry_at;
+  }
   writeAtomic(hit.path, JSON.stringify(hit.msg, null, 1) + "\n");
+}
+
+/** 唤醒决定的**唯一**入口（载体：消息上的显式覆盖 / requires_reply / kind）。
+ *  notify() 在**选通道之前**算一次，然后把 `wake` 传给每条通道：
+ *  只有「靠提交/跑完整轮送达」的通道（tmux / ACP）需要它，opencode-api 自己也能按 kind 决定 resume，
+ *  但两边必须同源，否则就会出现「tmux 烧 token、api 只入队」这种同一封信两种语义。 */
+export function wakeDecisionFor(msg: { kind: string; wake?: boolean; requires_reply?: boolean }): { wake: boolean; by: WakeBy } {
+  const override = typeof msg.wake === "boolean" ? msg.wake : undefined;
+  return decideWake(msg.kind, { override, requiresReply: msg.requires_reply === true });
+}
+
+/** 唤醒闸门：`wake===false` 时属于「只告知」的消息，tmux/ACP 一律不走（它们只能靠注入+提交送达，
+ *  等价于强制唤醒）。跳过也要留痕（`inject.skipped` + `skip_reason`），否则运维会以为 tmux 坏了。 */
+function skipWake(msg: MessageV2, transport: "tmux" | "acp", by: WakeBy): void {
+  trace.fact({
+    event: "inject.skipped", msg_id: msg.id, thread_id: msg.thread_id, transport,
+    skip_reason: "kind", note: `skip_reason=kind wake_by=${by}`,
+  });
 }
 
 /** 尽力注入一次消息指针；返回带 notify 结果的消息快照。
  *  通道优先级：tmux(pane) → ACP(仅 opencode + acp_cmd) → webhook → opencode-api → mailbox-only。
+ *  **唤醒闸门在选通道之前**：`decideWake` 为 false 的消息跳过 tmux/ACP（它们只能靠提交送达），
+ *  继续走 webhook / opencode-api(`resume:false`) / mailbox。
  *  webhook 排在新通道之前：已经配了 webhook 的机器行为完全不变（向后兼容优先）。
  *  **降级到 mailbox-only 一定写 `inject.failed`**（error_code 至少 E_NO_CHANNEL）——静默降级是之前的 bug。 */
 function notify(msg: MessageV2): MessageV2 {
@@ -488,17 +529,24 @@ function notify(msg: MessageV2): MessageV2 {
   const api = apiEligible(rec, apiMode);
   // 开关 off 与「本来就不够格（非 opencode / 非 ses_ id）」要能分开：前者是急停，后者是没通道
   const apiOff = apiMode === "off" && apiEligible(rec, "auto").ok;
+  const decision = wakeDecisionFor(msg);
   if (rec?.pane) {
-    const r = tryTmux(msg, rec.pane);
-    if (r.ok) return r.msg;
-    // tmux 失败（忙/离线/未验证）但还有别的通道可用 → 继续往下走；一个都没有就保留 tmux 的错误码
-    const hasAcp = rec.host === "opencode" && !!rec.acp_cmd;
-    if (!process.env.DIA_MSG_WEBHOOK_URL && !hasAcp && !api.ok) return r.msg;
+    if (!decision.wake) skipWake(msg, "tmux", decision.by);
+    else {
+      const r = tryTmux(msg, rec.pane);
+      if (r.ok) return r.msg;
+      // tmux 失败（忙/离线/未验证）但还有别的通道可用 → 继续往下走；一个都没有就保留 tmux 的错误码
+      const hasAcp = rec.host === "opencode" && !!rec.acp_cmd;
+      if (!process.env.DIA_MSG_WEBHOOK_URL && !hasAcp && !api.ok) return r.msg;
+    }
   }
-  // 异步 ACP：send 立即返回，子进程在后台跑完整一轮
-  if (rec?.host === "opencode" && rec.acp_cmd) return startAcpNotify(msg, rec);
+  // 异步 ACP：send 立即返回，子进程在后台跑完整一轮（= 强唤醒，所以同样受闸门约束）
+  if (rec?.host === "opencode" && rec.acp_cmd) {
+    if (decision.wake) return startAcpNotify(msg, rec);
+    skipWake(msg, "acp", decision.by);
+  }
   if (process.env.DIA_MSG_WEBHOOK_URL) return tryWebhook(msg, process.env.DIA_MSG_WEBHOOK_URL);
-  if (api.ok && rec) return tryOpencodeApi(msg, rec);
+  if (api.ok && rec) return tryOpencodeApi(msg, rec, decision);
   return mailboxOnly(msg, apiOff ? "E_API_OFF" : "E_NO_CHANNEL");
 }
 
@@ -636,10 +684,10 @@ function tryWebhook(msg: MessageV2, url: string): MessageV2 {
  *  重投沿用原消息 kind / requires_reply，不因重试被降级成排队。
  *  失败（无 server / 404 / 409 / 超时 / 输出不可信）一律回退 mailbox-only 并记 `inject.failed(E_API_*)`，
  *  与 webhook 通道的行为一致：**绝不阻断 send**。 */
-function tryOpencodeApi(msg: MessageV2, rec: SessionRecord): MessageV2 {
+function tryOpencodeApi(msg: MessageV2, rec: SessionRecord, decision?: { wake: boolean; by: WakeBy }): MessageV2 {
   const attempt = (msg.attempts || 0) + 1;
-  const override = typeof msg.wake === "boolean" ? msg.wake : undefined;
-  const { wake, by: wakeBy } = decideWake(msg.kind, { override, requiresReply: msg.requires_reply === true });
+  const d = decision ?? wakeDecisionFor(msg);
+  const { wake, by: wakeBy } = d;
   trace.fact({ event: "inject.attempted", msg_id: msg.id, thread_id: msg.thread_id, transport: "opencode-api", attempt, resume: wake });
   const r = deliverViaApi(msg, { wake });
   logApiDelivery(msg, attempt, r, wake, wakeBy);
@@ -663,6 +711,9 @@ function tryOpencodeApi(msg: MessageV2, rec: SessionRecord): MessageV2 {
   trace.fact({ event: "inject.failed", msg_id: msg.id, thread_id: msg.thread_id, transport: "opencode-api", attempt, error_code: code, resume: wake });
   recordAttempt(msg, attempt, code);
   msg.notify = { channel: "mailbox-only", reason: code };
+  // 需要唤醒 + 对方忙：立刻起一个 detached 短重试（15s→30s→60s），别让人等 `dia job` 的 300s 粒度。
+  // notify/reply 忙时不拉任何进程（只告知的消息没有「尽快叫醒」的必要，保持安静）。
+  if (code === "E_API_BUSY" && wake) spawnRetrySoon(msg);
   return msg;
 }
 
@@ -700,6 +751,215 @@ function logApiDelivery(
   } catch { /* 同上 */ }
 }
 
+// ── 短重试（retry-soon）────────────────────────────────────────────────────────
+// 为什么有它：`E_API_BUSY` 之后只靠 `dia job`（300s 粒度）时，question/handoff 最坏要等数分钟才把人叫醒。
+// 形态照抄 startAcpNotify：detached 子进程 + 日志 `collab/deliver/api-retry-<id>.log`；
+// 单条消息一把锁 `collab/deliver/retry-<id>.lock`（防 dia job 与 send 同时拉起两份）。
+// **只对需要唤醒的消息生效**（notify/reply 忙时保持安静，不拉任何进程）。
+
+function retryLockPath(id: string): string { return join(root(), "deliver", `retry-${id}.lock`); }
+
+/** 陈旧判定：有 pid 且进程活着 → 不算陈旧；进程已死 → 立即回收；无 pid 的老文件 → 超过 TTL 判陈旧。 */
+function retryLockStale(path: string): boolean {
+  try {
+    const info = (() => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } })();
+    if (info?.pid) { try { process.kill(info.pid, 0); return false; } catch { return true; } }
+    return Date.now() - statSync(path).mtimeMs > RETRY_SOON_TTL_MS + 30_000;
+  } catch { return true; }
+}
+
+function retryLockHeld(id: string): boolean {
+  const path = retryLockPath(id);
+  return existsSync(path) && !retryLockStale(path);
+}
+
+/** 占锁（O_EXCL）：拿不到就说明已有 retry-soon 在跑这条消息。 */
+function acquireRetryLock(id: string): boolean {
+  const path = retryLockPath(id);
+  ensureDir(dirname(path));
+  for (let i = 0; i < 3; i++) {
+    try {
+      writeFileSync(path, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: "wx", mode: 0o600 });
+      return true;
+    } catch (e: any) {
+      if (e?.code !== "EEXIST") return false;
+      if (!retryLockStale(path)) return false;
+      try { rmSync(path, { force: true }); } catch { /* ignore */ }
+    }
+  }
+  return false;
+}
+
+function releaseRetryLock(id: string): void {
+  const path = retryLockPath(id);
+  try {
+    const info = (() => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } })();
+    if (info?.pid && info.pid !== process.pid) return; // 不是我的锁（被回收过），别乱删
+  } catch { /* 文件已不在 */ }
+  try { rmSync(path, { force: true }); } catch { /* ignore */ }
+}
+
+/** 投递互斥（`deliver-<id>.lock`）：**真正投递**前拿锁，job 与短重试共用（P2）。
+ *  为什么单独一把：retry 锁只保证「一份 short-retry 在跑」，管不住 `dia job` 的 `retryDue()`
+ *  同时投同一条消息 —— 那会 2 次 `inject.verified`、接收方跑两轮、烧两份 token。
+ *  拿不到就跳过（不排队等）：这条消息会有下一次机会（下一轮 job / 下一轮 short-retry）。 */
+const DELIVERY_CLAIM_STALE_MS = 600_000;
+
+function deliveryClaimPath(id: string): string { return join(root(), "deliver", `deliver-${id}.lock`); }
+
+function deliveryClaimStale(path: string): boolean {
+  try {
+    const info = (() => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } })();
+    if (info?.pid) { try { process.kill(info.pid, 0); return false; } catch { return true; } }
+    return Date.now() - statSync(path).mtimeMs > DELIVERY_CLAIM_STALE_MS;
+  } catch { return true; }
+}
+
+/** 在投递互斥里跑 fn；拿不到锁返回 `{ok:false}`（调用方跳过，不抛）。 */
+export function withDeliveryClaim<T>(id: string, fn: () => T): { ok: true; value: T } | { ok: false } {
+  const path = deliveryClaimPath(id);
+  ensureDir(dirname(path));
+  try {
+    writeFileSync(path, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: "wx", mode: 0o600 });
+  } catch (e: any) {
+    if (e?.code !== "EEXIST") return { ok: false };
+    if (!deliveryClaimStale(path)) return { ok: false };
+    try { rmSync(path, { force: true }); } catch { /* ignore */ }
+    try { writeFileSync(path, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: "wx", mode: 0o600 }); }
+    catch { return { ok: false }; }
+  }
+  try {
+    return { ok: true, value: fn() };
+  } finally {
+    try {
+      const info = (() => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } })();
+      if (!info?.pid || info.pid === process.pid) rmSync(path, { force: true });
+    } catch { /* ignore */ }
+  }
+}
+
+function retrySoonSchedule(): number[] {
+  const raw = String(process.env.DIA_MSG_RETRY_SOON_SCHEDULE || "").trim();
+  if (!raw) return RETRY_SOON_DELAYS_MS;
+  const xs = raw.split(",").map((s) => Number(s.trim())).filter((n) => Number.isFinite(n) && n >= 0);
+  return xs.length ? xs : RETRY_SOON_DELAYS_MS;
+}
+
+function retrySoonTtl(): number {
+  const n = Number(process.env.DIA_MSG_RETRY_SOON_TTL_MS || "");
+  return Number.isFinite(n) && n > 0 ? n : RETRY_SOON_TTL_MS;
+}
+
+function retrySoonMaxAttempts(): number {
+  const n = Number(process.env.DIA_MSG_RETRY_MAX_ATTEMPTS || "");
+  return Number.isFinite(n) && n > 0 ? n : RETRY_SOON_MAX_ATTEMPTS;
+}
+
+function appendRetryLog(id: string, line: string): void {
+  try {
+    const dir = join(root(), "deliver");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    appendFileSync(join(dir, `api-retry-${id}.log`), `${now()} ${line}\n`, { mode: 0o600 });
+  } catch { /* 日志不能反过来阻断投递 */ }
+}
+
+const sleepAsync = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const jitter = (ms: number): number => Math.round(ms * (0.8 + Math.random() * 0.4));
+
+/** 起一个 detached 短重试进程；返回是否真的拉起了（用于测试断言「notify 忙时 0 次 spawn」）。 */
+export function spawnRetrySoon(msg: MessageV2): boolean {
+  const hit = findIn(msg.to.session_id, msg.id);
+  const cur = hit?.msg ?? msg;
+  if (cur.injected_at) return false;
+  if ((cur.attempts || 0) >= retrySoonMaxAttempts()) {
+    appendRetryLog(msg.id, `retry-soon skipped reason=attempt-cap attempts=${cur.attempts || 0} max=${retrySoonMaxAttempts()}`);
+    return false;
+  }
+  if (retryLockHeld(msg.id)) return false; // 已有一份在跑
+  let fd: number | undefined;
+  try {
+    const logPath = join(root(), "deliver", `api-retry-${msg.id}.log`);
+    mkdirSync(dirname(logPath), { recursive: true, mode: 0o700 });
+    fd = openSync(logPath, "a", 0o600);
+    const child = spawn(process.execPath, [process.argv[1], "msg", RETRY_SOON_ENTRY, msg.id], {
+      detached: true, stdio: ["ignore", fd, fd], cwd: process.cwd(), env: { ...process.env },
+    });
+    child.unref();
+  } catch (e: any) {
+    appendRetryLog(msg.id, `retry-soon spawn failed error=${String(e?.code || e).slice(0, 60)}`);
+    return false;
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } }
+  }
+  trace.fact({
+    event: "inject.retry_soon", msg_id: msg.id, thread_id: msg.thread_id, transport: "opencode-api",
+    attempt: (cur.attempts || 0), note: `scheduled delays_ms=${retrySoonSchedule().join(",")} max_attempts=${retrySoonMaxAttempts()} ttl_ms=${retrySoonTtl()}`,
+  });
+  appendRetryLog(msg.id, `retry-soon scheduled delays_ms=${retrySoonSchedule().join(",")} ttl_ms=${retrySoonTtl()}`);
+  return true;
+}
+
+/** `dia msg retry-soon <id>` 的实现：按 schedule 逐轮重投，成功即写 `inject.verified`/`injected_at` 并退出。
+ *  用尽/超 TTL 时**什么都不改**：消息上仍有 `next_retry_at`，交回 `dia job` 的常规重试（不搞第二套重试状态机）。
+ *  返回结果供子进程 exit code 用（0=投递成功）。 */
+export async function retrySoon(
+  id: string,
+  opts: { schedule?: number[]; ttlMs?: number } = {},
+): Promise<{ ok: boolean; attempts: number; reason?: string }> {
+  const hit = findAny(id);
+  if (!hit) return { ok: false, attempts: 0, reason: "E_NOT_FOUND" };
+  const sid = hit.msg.to.session_id;
+  if (hit.msg.injected_at) return { ok: true, attempts: hit.msg.attempts || 0, reason: "already-injected" };
+  if (!acquireRetryLock(id)) {
+    appendRetryLog(id, "retry-soon skipped reason=lock-held");
+    return { ok: false, attempts: hit.msg.attempts || 0, reason: "E_LOCKED" };
+  }
+  const schedule = opts.schedule ?? retrySoonSchedule();
+  const ttl = opts.ttlMs ?? retrySoonTtl();
+  const cap = retrySoonMaxAttempts();
+  const started = Date.now();
+  let attempts = hit.msg.attempts || 0;
+  appendRetryLog(id, `retry-soon start attempts=${attempts} schedule_ms=${schedule.join(",")} ttl_ms=${ttl} max_attempts=${cap}`);
+  try {
+    for (let round = 1; round <= schedule.length; round++) {
+      const elapsed = Date.now() - started;
+      if (elapsed > ttl) { appendRetryLog(id, `retry-soon stop reason=ttl elapsed=${elapsed}ms`); return { ok: false, attempts, reason: "E_TTL" }; }
+      if (attempts >= cap) { appendRetryLog(id, `retry-soon stop reason=attempt-cap attempts=${attempts}`); return { ok: false, attempts, reason: "E_ATTEMPT_CAP" }; }
+      const delay = jitter(schedule[round - 1]);
+      await sleepAsync(delay);
+      // 睡醒后再确认一次：这段时间里可能已被 dia job / 人工 deliver 投出去了（P2：别投第二次）
+      const fresh = findIn(sid, id)?.msg;
+      if (!fresh) { appendRetryLog(id, "retry-soon stop reason=gone"); return { ok: false, attempts, reason: "E_GONE" }; }
+      if (fresh.injected_at) {
+        appendRetryLog(id, `retry-soon stop reason=already-injected attempts=${fresh.attempts || 0}`);
+        return { ok: true, attempts: fresh.attempts || attempts, reason: "already-injected" };
+      }
+      let r: { ok: boolean; channel: string; reason?: string };
+      const claimed = withDeliveryClaim(id, () => {
+        try { return deliverApi(sid, id, {}); }
+        catch (e: any) { return { id, session: sid, ok: false, channel: "mailbox-only", reason: String(e?.message || e).slice(0, 80) }; }
+      });
+      if (!claimed.ok) {
+        appendRetryLog(id, "retry-soon round skipped reason=delivery-claim（另一条投递路径正在投）");
+        continue;
+      }
+      r = claimed.value;
+      attempts = findIn(sid, id)?.msg.attempts ?? attempts + 1;
+      appendRetryLog(id, `retry-soon round=${round} delay_ms=${delay} attempts=${attempts} ok=${r.ok} channel=${r.channel}${r.reason ? ` reason=${r.reason}` : ""}`);
+      trace.fact({
+        event: "inject.retry_soon", msg_id: id, thread_id: hit.msg.thread_id, transport: "opencode-api",
+        attempt: attempts, ...(r.ok ? {} : { error_code: r.reason || "E_RETRY_FAILED" }),
+        note: `round=${round} delay_ms=${delay} ok=${r.ok} channel=${r.channel}${r.reason ? ` reason=${r.reason}` : ""}`,
+      });
+      if (r.ok) return { ok: true, attempts };
+    }
+    appendRetryLog(id, `retry-soon exhausted attempts=${attempts}（交回 dia job 常规重试）`);
+    return { ok: false, attempts, reason: "E_EXHAUSTED" };
+  } finally {
+    releaseRetryLock(id);
+  }
+}
+
 /** CLI `dia msg deliver --transport opencode-api`：手动重投一次，返回结果供 exit code 用。
  *  `--wake` / `--no-wake` 是本次调用的显式覆盖；都不给则沿用消息上的覆盖，再不行按 kind 自动。 */
 export function deliverApi(
@@ -715,8 +975,9 @@ export function deliverApi(
   if (!el.ok || !rec) {
     const code: ApiFailureCode = el.reason || "E_NO_CHANNEL";
     const attempt = (hit.msg.attempts || 0) + 1;
-    const override = opts.wake !== undefined ? opts.wake : (typeof hit.msg.wake === "boolean" ? hit.msg.wake : undefined);
-    const d = decideWake(hit.msg.kind, { override, requiresReply: hit.msg.requires_reply === true });
+    const d = opts.wake !== undefined
+      ? decideWake(hit.msg.kind, { override: opts.wake, requiresReply: hit.msg.requires_reply === true })
+      : wakeDecisionFor(hit.msg);
     logApiDelivery(hit.msg, attempt, { ok: false, code }, d.wake, d.by);
     trace.fact({ event: "inject.failed", msg_id: id, thread_id: hit.msg.thread_id, transport: "opencode-api", attempt, error_code: code });
     return { id, session: sid, ok: false, channel: "mailbox-only", reason: code };
@@ -724,7 +985,7 @@ export function deliverApi(
   // 手动重投 = 明确要求再推一次；去重只认 injected_at（送达事实不回滚），api_queued_at 仅可观测、不参与短路
   const m = { ...hit.msg } as MessageV2;
   if (opts.wake !== undefined) m.wake = opts.wake;
-  const out = tryOpencodeApi(m, rec);
+  const out = tryOpencodeApi(m, rec, wakeDecisionFor(m));
   return { id, session: sid, ok: out.notify?.channel === "opencode-api", channel: out.notify?.channel || "mailbox-only", reason: out.notify?.reason };
 }
 
@@ -761,6 +1022,10 @@ const STEP_OF: Record<string, string> = {
   "inject.attempted": "inject.attempted",
   "inject.verified": "inject.verified",
   "inject.failed": "inject.failed",
+  // 唤醒闸门跳过的通道（skip_reason=kind）与短重试的调度/每轮结果：让「为什么没走 tmux」可解释
+  "inject.skipped": "inject.skipped",
+  "inject.exhausted": "inject.exhausted",
+  "inject.retry_soon": "inject.retry_soon",
   "read.observed": "delivered",
   "context.exposed": "exposed",
   acked: "acked",
@@ -778,12 +1043,23 @@ export interface MessageStatus {
   state: State;
   kind: Kind;
   subject: string;
+  /** 线程与位置（`续接` 关系靠它 + refs 看出来） */
+  thread_id: string;
+  seq: number;
+  /** 消息 refs（如续接时的 `continued_from`）——原样给出，便于串起被续的原线程 */
+  refs?: Record<string, string>;
+  /** 若这是「满 3 次后新开」的续接消息：原 thread id（= refs.continued_from 的便捷副本） */
+  continued_from?: string;
   from: string;
   to: string;
   /** 当前在用/上次尝试的通道（已注入 → msg.transport；否则取最后一次带 transport 的事件；都没有 = mailbox） */
   channel: string;
   attempts: number;
   next_retry_at?: string;
+  /** 投递已放弃（次数预算 / TTL 用尽）；`exhausted_reason` 说明是哪条路径 */
+  exhausted: boolean;
+  exhausted_reason?: string;
+  last_error?: string;
   created_at: string;
   injected_at?: string;
   /** 下次/本次投递的唤醒决定（仅 opencode-api 通道尝试过时才有值）：true 唤醒，false 只入队；
@@ -809,6 +1085,9 @@ export function status(id: string): MessageStatus {
       e.attempt !== undefined ? `attempt=${e.attempt}` : "",
       e.resume !== undefined ? `resume=${e.resume}` : "",
       e.error_code ? `error=${e.error_code}` : "",
+      e.skip_reason ? `skip_reason=${e.skip_reason}` : "",
+      e.exhaust_reason ? `exhaust_reason=${e.exhaust_reason}` : "",
+      e.ttl_ms !== undefined ? `ttl_ms=${e.ttl_ms}` : "",
       e.to_state ? `state=${e.to_state}` : "",
     ].filter(Boolean).join(" ");
     timeline.push({ ts: e.ts, step: STEP_OF[e.event] ?? e.event, ...(detail ? { detail } : {}) });
@@ -824,11 +1103,18 @@ export function status(id: string): MessageStatus {
     state: m.state,
     kind: m.kind,
     subject: m.subject,
+    thread_id: m.thread_id,
+    seq: m.seq,
+    refs: m.refs,
+    continued_from: m.refs?.continued_from,
     from: m.from.session_id,
     to: m.to.session_id,
     channel: m.injected_at ? m.transport : (lastInject?.transport || "mailbox"),
     attempts: m.attempts || 0,
     next_retry_at: m.next_retry_at,
+    exhausted: !!m.exhausted_at,
+    exhausted_reason: m.exhausted_reason,
+    last_error: m.last_error,
     created_at: m.created_at,
     injected_at: m.injected_at,
     resume: apiTried ? (m.api_delivery?.resume ?? d.wake) : null,
@@ -1056,7 +1342,19 @@ export function ack(sessionId: string, id: string): MessageV2 {
   return burn(m.to.session_id, id, "acked");
 }
 
-export function reply(sessionId: string, id: string, body: string, refs?: Record<string, string>): { reply: MessageV2; original: MessageV2 } {
+/** thread 往返上限（超过就拒绝继续 reply）。 */
+export const MAX_THREAD_HOPS = 3;
+
+/** `--new-thread` 的续接 refs：把新线程指回被续的原线程（`dia msg status` 靠它看出续接关系）。 */
+export const CONTINUED_FROM_REF = "continued_from";
+
+export function reply(
+  sessionId: string,
+  id: string,
+  body: string,
+  refs?: Record<string, string>,
+  opts: { newThread?: boolean } = {},
+): { reply: MessageV2; original: MessageV2 } {
   const idNorm = normalizeSessionId(sessionId);
   return withLock(`reply-${idNorm}-${id}`, () => {
     const hit = findIn(idNorm, id);
@@ -1064,19 +1362,26 @@ export function reply(sessionId: string, id: string, body: string, refs?: Record
     const o = hit.msg;
     if (o.legacy) throw new Error(`E_LEGACY: ${id} 是迁移的旧消息，无法回复`);
     if (o.state === "replied" || o.state === "closed") throw new Error(`E_STATE: ${id} 已是 ${o.state}，不能重复回复`);
-    if (o.hops >= 3) throw new Error("E_HOPS: 同一 thread 已往返 3 次，转人工");
+    // 满 3 次往返：默认**明确拒绝**（E_HOPS，CLI 走 exit 2 + 中文指引），`--new-thread` 才自动续一个新线程。
+    // 注意：拒绝必须发生在 send 之前 —— 以前这里是裸 throw，CLI 侧没有专用退出码/指引，
+    // 发送方会误以为已回复（#290）。
+    const full = o.hops >= MAX_THREAD_HOPS;
+    if (full && !opts.newThread) throw new Error(`E_HOPS: 同一 thread 已往返 ${MAX_THREAD_HOPS} 次，转人工（或 --new-thread 自动续）`);
     const maxHops = Math.max(o.hops, ...threadMessages(o.thread_id).map((m) => m.hops));
     const r = send({
       from: idNorm,
       to: o.from.session_id,
       kind: "reply",
-      subject: `Re: ${o.subject}`,
+      // 续接：新 subject 带原 thread id（便于人肉串起来），hops 归零（新线程重新计数）
+      subject: full ? `续 ${o.thread_id} Re: ${o.subject}` : `Re: ${o.subject}`,
       body,
-      refs: { ...(o.refs || {}), ...(refs || {}) },
+      refs: full
+        ? { ...(o.refs || {}), ...(refs || {}), [CONTINUED_FROM_REF]: o.thread_id, continued_from_msg: o.id }
+        : { ...(o.refs || {}), ...(refs || {}) },
       requiresReply: false,
-      threadId: o.thread_id,
+      threadId: full ? undefined : o.thread_id,
       replyTo: o.id,
-      hops: maxHops + 1,
+      hops: full ? 0 : maxHops + 1,
     });
     const original = mutate(idNorm, id, (m) => {
       touchDelivered(m);
@@ -1268,9 +1573,12 @@ export function escalateDue(opts: { now?: Date; ackTtlMs?: number; ttlMs?: numbe
       mutate(sid, m.id, (x) => {
         x.state = "escalated";
         x.escalated_at = now();
-        // 正文即焚：升级之后这条已经交给事件流/看板去催了，正文不必再留（事件流不留正文）。
-        if (burnBodyInPlace(x, "timeout")) {
+        // 正文即焚：**只有确实送到过**（injected_at 有值）的才焚 —— 升级之后这条已经交给事件流/看板去催了。
+        // 从未送达的消息（injected_at 为空）**保留正文**：否则「没送到 + 30 分钟后正文没了」= 无法人工抢救（P1）。
+        if (x.injected_at && burnBodyInPlace(x, "timeout")) {
           trace.fact({ event: "burned", msg_id: x.id, thread_id: x.thread_id, actor: "escalate-due", to_state: "escalated", error_code: "timeout" });
+        } else if (!x.injected_at) {
+          trace.snapshot("escalate.keep-body", { id: x.id, reason: "never-injected" });
         }
         trace.snapshot("escalate", { id: x.id, to: "escalated", age_ms: age, requires_reply: !!x.requires_reply });
         trace.fact({ event: "escalated", msg_id: x.id, thread_id: x.thread_id, actor: "escalate-due", to_state: "escalated", latency_ms: age });
@@ -1281,25 +1589,87 @@ export function escalateDue(opts: { now?: Date; ackTtlMs?: number; ttlMs?: numbe
   return out;
 }
 
-/** 到期重投：只挑「还没注入成功、未终态、过了 next_retry_at、attempts<3」的消息。
- *  **正文只在会话记录根本不存在时才判死**（undeliverable）：有记录 = 进程可能重启后回来读，
- *  即便 transport 一直失败也不焚 —— 这类由 TTL 升级（burn_reason=timeout）兜底。 */
-export function retryDue(opts: { now?: Date; max?: number } = {}): { id: string; session: string; channel: string; reason?: string }[] {
+/** 放弃投递时的可见收尾：写 `inject.exhausted` + 打 `exhausted_at`，并给发送方发一条回执。
+ *  为什么必须通知发送方：以前这条只在事件流里，发送方以为「已经发了」，30 分钟后正文还被焚了（P1）。
+ *  `refs.exhausted_notice` 是防套娃标记：回执自己送不出去时不再给它发回执。 */
+const EXHAUST_NOTICE_REF = "exhausted_notice";
+
+function exhaustMessage(sid: string, m: MessageV2, reason: "attempts" | "ttl", ttlMs?: number): void {
+  const at = now();
+  let snapshot: MessageV2 | null = null;
+  try {
+    snapshot = mutate(sid, m.id, (x) => {
+      x.exhausted_at = at;
+      x.exhausted_reason = reason;
+      delete x.next_retry_at;   // 常规重投到此为止（人工 deliver 仍可抢救）
+      trace.fact({
+        event: "inject.exhausted", msg_id: x.id, thread_id: x.thread_id, transport: "opencode-api",
+        attempt: x.attempts || 0, ...(x.last_error ? { error_code: x.last_error } : {}),
+        exhaust_reason: reason, ...(ttlMs !== undefined ? { ttl_ms: ttlMs } : {}),
+        note: `reason=${reason}${ttlMs !== undefined ? ` ttl_ms=${ttlMs}` : ""} attempts=${x.attempts || 0}`,
+      });
+    });
+  } catch { return; }
+  if (!snapshot) return;
+  if (snapshot.refs?.[EXHAUST_NOTICE_REF]) return; // 这条本身就是回执：别再套一层
+  try {
+    send({
+      from: sid,
+      to: snapshot.from.session_id,
+      kind: "notify",
+      subject: `[未送达] ${snapshot.subject}`.slice(0, 200),
+      body: [
+        `消息 ${snapshot.id} 未能送达 ${sid}（${reason === "ttl" ? "超过 TTL" : "重试次数用尽"}）。`,
+        `最后错误：${snapshot.last_error || "unknown"}；尝试 ${snapshot.attempts || 0} 次。`,
+        `正文未焚，可人工抢救：dia msg deliver ${sid} ${snapshot.id} --transport opencode-api --wake`,
+        `或 dia msg show ${snapshot.id}`,
+      ].join("\n"),
+      refs: { [EXHAUST_NOTICE_REF]: snapshot.id },
+      requiresReply: false,
+      hops: 0,
+    });
+  } catch { /* 回执失败不影响主流程 */ }
+}
+
+/** 到期重投。
+ *  · **需要唤醒**的消息（question/handoff/`--requires-reply`/`--wake`）：上限按**时间**（TTL，默认 4h），
+ *    不再受 `attempts>=3` 约束 —— 否则「接收方忙几轮」就把急消息永久躺死（P1）；
+ *    未送达但已被升级（state=escalated）的也继续投：升级只是催人，不代表送达。
+ *  · 其他 kind：维持 `attempts<max` 的预算口径，用尽后写 `inject.exhausted`（不再静默跳过）。
+ *  · 正文只在「目标会话根本不存在」时才判死（undeliverable）；有记录就留着，人工还能 deliver。
+ *  · 投递前拿 `deliver-<id>.lock`（与 short-retry 共用），拿不到就跳过（P2：不双投）。 */
+export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}): { id: string; session: string; channel: string; reason?: string }[] {
   const nowMs = (opts.now ?? new Date()).getTime();
   const maxAttempts = opts.max ?? 3;
+  const ttlMs = opts.ttlMs ?? Number(process.env.DIA_MSG_TTL_MS || 4 * 3600_000);
   const out: { id: string; session: string; channel: string; reason?: string }[] = [];
   const alive = new Set(listSessions().map((s) => s.session_id));
+  const skipBurned = (m: MessageV2) => Boolean(m.legacy || m.burned_at || m.exhausted_at || m.injected_at);
   for (const rec of listSessions()) {
     const sid = rec.session_id;
     for (const f of listInboxFiles(sid)) {
       const m = readJson<MessageV2>(f);
-      if (!m || m.legacy || m.burned_at || TERMINAL.includes(m.state) || m.state === "escalated") continue;
-      if (m.injected_at) continue;
-      if ((m.attempts || 0) >= maxAttempts) continue;
+      if (!m || skipBurned(m)) continue;
+      const wake = wakeDecisionFor(m).wake;
+      // 未送达的 escalated 消息：只要还需要唤醒，就继续投到 TTL（升级 ≠ 送达）
+      if (TERMINAL.includes(m.state) && !(m.state === "escalated" && wake)) continue;
+      const created = Date.parse(m.created_at);
+      if (wake && Number.isFinite(created) && nowMs - created > ttlMs) {
+        exhaustMessage(sid, m, "ttl", ttlMs);
+        continue;
+      }
+      if (!wake && (m.attempts || 0) >= maxAttempts) {
+        exhaustMessage(sid, m, "attempts");
+        continue;
+      }
       const next = m.next_retry_at ? Date.parse(m.next_retry_at) : 0;
       if (next && next > nowMs) continue;
-      const r = notify(m);
-      out.push({ id: m.id, session: sid, channel: r.notify?.channel || "mailbox-only", reason: r.notify?.reason });
+      // 与 short-retry 的互斥放在**真正投递**这一步（delivery claim），而不是「谁在排队」：
+      // 用 retry 锁跳过会让 job 被一个正在 sleep 的 short-retry 饿死（最长 120s），
+      // 急消息就又躺死了（P1）。claim 是 O_EXCL 的，拿不到就跳过，两次投递不可能同时发生。
+      const claimed = withDeliveryClaim(m.id, () => notify(m));
+      if (!claimed.ok) { appendRetryLog(m.id, "retry skipped reason=delivery-claim（另一条投递路径正在投）"); continue; }
+      out.push({ id: m.id, session: sid, channel: claimed.value.notify?.channel || "mailbox-only", reason: claimed.value.notify?.reason });
     }
   }
   // 目标会话**没有任何记录**（收件箱没人认领）：过了宽限期仍无人认领 ⇒ 无从投递，焚正文。

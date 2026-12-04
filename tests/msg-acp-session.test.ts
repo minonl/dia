@@ -63,7 +63,7 @@ describe("dia msg × ACP session/load（opencode v2）", () => {
   test("正向：host=opencode + acp_cmd → 立即 queued，后台 verified(transport=acp)", () => {
     session("ses_acp_ok", { acp_cmd: acpCmd() });
     const t0 = Date.now();
-    const r = run(["msg", "send", "--to", "ses_acp_ok", "--session", "ses_sender", "--subject", "s"]);
+    const r = run(["msg", "send", "--to", "ses_acp_ok", "--session", "ses_sender", "--subject", "s", "--kind", "handoff"]);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("notified=acp(queued)");
     // 异步：send 不等 ACP 一轮
@@ -82,7 +82,7 @@ describe("dia msg × ACP session/load（opencode v2）", () => {
   test("反向：session 不存在（-32602）→ inject.failed(E_ACP_NO_SESSION)，消息仍 pending", () => {
     // mock 只认 ses_expected，收件箱却是 ses_acp_bad → load 必然 -32602
     session("ses_acp_bad", { acp_cmd: `${acpCmd()}`, cwd: "/tmp" });
-    const r = run(["msg", "send", "--to", "ses_acp_bad", "--session", "ses_sender", "--subject", "s"],
+    const r = run(["msg", "send", "--to", "ses_acp_bad", "--session", "ses_sender", "--subject", "s", "--kind", "handoff"],
       { MOCK_ACP_EXPECT_SESSION: "ses_expected" });
     expect(r.stdout).toContain("notified=acp(queued)");
 

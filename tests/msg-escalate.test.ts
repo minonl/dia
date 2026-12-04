@@ -20,7 +20,7 @@ beforeEach(() => {
   log = join(root, "tmux.log");
 });
 
-function seed(opts: { id: string; sid: string; ageMs: number; state?: string; pane?: string; requiresReply?: boolean }) {
+function seed(opts: { id: string; sid: string; ageMs: number; state?: string; pane?: string; requiresReply?: boolean; kind?: string }) {
   const sd = join(root, "collab", "sessions"); mkdirSync(sd, { recursive: true });
   writeFileSync(join(sd, `${opts.sid}.json`), JSON.stringify({
     schema: 1, session_id: opts.sid, host: "opencode", display_name: opts.sid, cwd: "/tmp",
@@ -33,7 +33,7 @@ function seed(opts: { id: string; sid: string; ageMs: number; state?: string; pa
   writeFileSync(join(dir, `${opts.id}.json`), JSON.stringify({
     schema: 2, id: opts.id, thread_id: "th-x", seq: 1,
     from: { session_id: "ses_from" }, to: { session_id: opts.sid },
-    kind: "notify", subject: "s", requires_reply: Boolean(opts.requiresReply),
+    kind: opts.kind || "notify", subject: "s", requires_reply: Boolean(opts.requiresReply),
     created_at: created, state: opts.state || "pending", transport: "file",
   }));
 }
@@ -58,7 +58,8 @@ describe("msg escalate / retry", () => {
   });
 
   test("retry：有 pane 则重投并记录 attempts", () => {
-    seed({ id: "m-r", sid: "ses_c", ageMs: 60_000, pane: "%1" });
+    // kind=question：tmux/ACP 只在「需要唤醒」时才注入（notify 会被闸门跳过）
+    seed({ id: "m-r", sid: "ses_c", ageMs: 60_000, pane: "%1", kind: "question" });
     const r = run(["msg", "retry"], { FAKE_TMUX_SCENARIO: "idle" });
     expect(r.stdout).toContain("notified=tmux");
     const m = JSON.parse(readFileSync(join(root, "collab", "inbox", "ses_c", "m-r.json"), "utf8"));

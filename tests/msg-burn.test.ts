@@ -38,7 +38,7 @@ function session(sid: string) {
 
 type Seed = {
   id: string; sid: string; body?: string; state?: string; ageMs?: number;
-  attempts?: number; nextRetryAt?: string; bodyRef?: string;
+  attempts?: number; nextRetryAt?: string; bodyRef?: string; injectedAt?: string;
 };
 function seed(o: Seed) {
   const dir = join(root, "collab", "inbox", o.sid);
@@ -53,6 +53,7 @@ function seed(o: Seed) {
     ...(o.bodyRef ? { body_ref: o.bodyRef } : {}),
     requires_reply: false, hops: 0, idempotency_key: `th-burn#${o.id}`,
     created_at: created, state: o.state || "pending", transport: "file",
+    ...(o.injectedAt ? { injected_at: o.injectedAt } : {}),
     ...(o.attempts !== undefined ? { attempts: o.attempts } : {}),
     ...(o.nextRetryAt ? { next_retry_at: o.nextRetryAt } : {}),
   }));
@@ -124,7 +125,8 @@ describe("正文即焚：ack", () => {
 describe("正文即焚：超时 / 不可投递", () => {
   test("超时升级 → burn_reason=timeout，tombstone 事件照常进 trace", () => {
     session("ses_a");
-    seed({ id: "m-old", sid: "ses_a", body: "超时正文", ageMs: 5 * 3600_000 });
+    // 已送达（injected_at 有值）才焚：升级焚正文的旧行为对「确实送到过」的消息不回归
+    seed({ id: "m-old", sid: "ses_a", body: "超时正文", ageMs: 5 * 3600_000, injectedAt: new Date().toISOString() });
     const r = run(["escalate", "--due"]);
     if (r.status !== 0) console.error(r.stdout, r.stderr);
     expect(r.stdout).toContain("m-old");
@@ -138,6 +140,17 @@ describe("正文即焚：超时 / 不可投递", () => {
     const t = run(["trace", "m-old", "--json"]);
     expect(t.stdout).toContain("escalated");
     expect(t.stdout).toContain("burned");
+  });
+
+  test("超时升级但从未送达（injected_at 为空）→ 只标 escalated，正文保留（P1 守卫）", () => {
+    session("ses_a");
+    seed({ id: "m-never", sid: "ses_a", body: "没送到过的正文", ageMs: 5 * 3600_000 });
+    const r = run(["escalate", "--due"]);
+    expect(r.status).toBe(0);
+    const m = readMsg("ses_a", "m-never");
+    expect(m.state).toBe("escalated");
+    expect(m.burned_at).toBeUndefined();
+    expect(m.body).toBe("没送到过的正文");
   });
 
   test("重试预算耗尽但会话记录还在 → 不焚，也不再进重试队列（等 TTL 升级兜底）", () => {

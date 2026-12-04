@@ -1298,10 +1298,19 @@ async function collabCli(argv: string[]): Promise<number> {
     if (sub === "status") {
       const s = defaultMsg.status(personaId);
       const obsInterval = observer.jobInterval();
-      if (asJson) out(JSON.stringify({ ...s, observer: { interval: obsInterval ?? null } }, null, 1));
+      // #295：registry 有登记 ≠ 调度器里还在；两个任务都要按「载体是否在位」如实报告
+      const upkeep = observer.jobState("msg-upkeep");
+      if (asJson) out(JSON.stringify({ ...s, observer: { interval: obsInterval ?? null }, upkeep }, null, 1));
       else {
         out(`enabled: ${s.enabled}${s.reason ? `  (${s.reason})` : ""}`);
         out(`observer: ${obsInterval ? `job=${obsInterval}s` : "未注册（dia collab enable）"}`);
+        out(
+          `msg-upkeep: ${upkeep.carrier
+            ? `job=${upkeep.interval ?? "?"}s`
+            : upkeep.registered
+              ? "⚠ 已登记但调度载体缺失（修复：dia collab enable）"
+              : "⚠ 未注册（修复：dia collab enable）"}`,
+        );
         out(`kit: ${s.kit_installed || "(not installed)"}  source=${s.kit_dir}`);
         out(`config: ${s.config_file}`);
         if (s.disabled_personas.length) out(`disabled personas: ${s.disabled_personas.join(", ")}`);

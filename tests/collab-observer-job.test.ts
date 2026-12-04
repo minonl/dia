@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, chmodSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import * as observer from "../src/observer.ts";
 import { ensureJob, ensureUpkeepJob } from "../src/observer.ts";
 
 let root: string, jobRoot: string, home: string;
@@ -102,11 +103,22 @@ describe("interval 单一事实源 = job registry", () => {
     expect(r.stdout).toContain("E_JOB_ROOT_EPHEMERAL");
   });
 
-  test("ensureUpkeepJob 注册 msg-upkeep（cmd=msg upkeep）", () => {
+  test("ensureUpkeepJob 注册 msg-upkeep（cmd=msg upkeep，且钉 PATH/DIA_MSG_API_BIN）", () => {
     expect(ensureUpkeepJob()).toBeNull();
     const reg = JSON.parse(readFileSync(join(jobRoot, "tasks", "registry.json"), "utf8")).tasks["msg-upkeep"];
     expect(reg.interval).toBe("300");
     expect(reg.cmd).toContain("msg upkeep");
+    // #295：launchd/cron 的 PATH 不含 ~/.yan-agent/bin → 裸 opencode 必然 E_API_SPAWN
+    expect(reg.cmd).toContain("PATH=");
+    if (observer.resolveOnPath("opencode")) expect(reg.cmd).toContain("DIA_MSG_API_BIN=");
+  });
+
+  test("jobState 如实报告：登记了但载体缺失 → carrier=false", () => {
+    expect(ensureUpkeepJob()).toBeNull();
+    const st = observer.jobState("msg-upkeep");
+    expect(st.registered).toBe(true);
+    expect(st.interval).toBe(300);
+    expect(typeof st.carrier).toBe("boolean");
   });
 
   test("非 60 倍数的 interval 归一为默认 300", () => {

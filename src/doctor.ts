@@ -45,6 +45,16 @@ function platformChecks(): Check[] {
 }
 
 /** detail 里的重建命令要能直接复制执行：含 shell 元字符时加单引号（导出仅为单测覆盖转义）。 */
+/** #295：msg-upkeep 是重试/升级/焚正文的唯一驱动器；它没跑 = 所有兜底只在手动执行时成立。 */
+function collabUpkeepCheck(): Check {
+  const name = "collab.upkeep";
+  try { if (!defaultMsg.status(undefined).enabled) return { name, status: "ok", detail: "dia-msg 未启用（跳过）" }; } catch { /* ignore */ }
+  const st = observer.jobState("msg-upkeep");
+  if (!st.registered) return { name, status: "warn", detail: "msg-upkeep 定时未注册（修复：dia collab enable）" };
+  if (!st.carrier) return { name, status: "warn", detail: "msg-upkeep 已登记但调度载体缺失（plist/unit/crontab 被删）；修复：dia collab enable" };
+  return { name, status: "ok", detail: `msg-upkeep job=${st.interval ?? "?"}s` };
+}
+
 function collabObserverCheck(): Check {
   const name = "collab.observer";
   // 未启用 dia-msg 的机器不该因为「没有观察器」被标黄
@@ -679,6 +689,7 @@ export async function run(opts: { persona?: string; core?: boolean } = {}): Prom
   checks.push({ name: "wt", status: existsSync(wt) ? "ok" : "warn", detail: existsSync(wt) ? wt : "dia wt 未安装（npm 包不完整？npm i -g @minonl/dia@latest 重装）" });
 
   checks.push(collabObserverCheck());
+  checks.push(collabUpkeepCheck());
   checks.push(wtHookCheck());
 
   const jobRoot = job.jobRootResolved();

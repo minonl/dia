@@ -1204,6 +1204,8 @@ export interface BurnSweepResult {
   candidates: { id: string; session: string; state: State; body_bytes?: number }[];
   burned: number;
   no_body: number;
+  /** #296：升级了但**从未送达**（无 injected_at）而保留正文的条数（这些正文必须留给人看）。 */
+  kept_undelivered: number;
 }
 
 /** 兜底批量焚：只收「已终态（acked/replied/closed/escalated）且还没焚」的消息。默认 dry-run 只报告。
@@ -1211,13 +1213,23 @@ export interface BurnSweepResult {
  *  · 正常路径由 upkeep()/collab enable 自动跑（apply=true）；`dia msg burn --apply` 只是手动兜底。 */
 export function burnTerminal(opts: { closedOnly?: boolean; apply?: boolean } = {}): BurnSweepResult {
   const want = new Set<State>(opts.closedOnly ? ["closed"] : ["acked", "replied", "closed", "escalated"]);
-  const res: BurnSweepResult = { dry_run: !opts.apply, scanned: 0, candidates: [], burned: 0, no_body: 0 };
+  const res: BurnSweepResult = {
+    dry_run: !opts.apply,
+    scanned: 0,
+    candidates: [],
+    burned: 0,
+    no_body: 0,
+    kept_undelivered: 0,
+  };
   for (const sid of allSessionsWithInbox()) {
     if (!SESSION_RE.test(sid)) continue;
     for (const { msg } of readAll(sid)) {
       if (msg.legacy) continue;
       res.scanned++;
       if (msg.burned_at || !want.has(msg.state)) continue;
+      // #296（2026-12-04 实测 825 条）：escalateDue 给「从未送达」的消息留正文以便人工抢救，
+      // 但本函数把 escalated 也算作可焚终态，直接绕过了那条守卫 —— 从未送达的正文必须保留。
+      if (msg.state === "escalated" && !msg.injected_at) { res.kept_undelivered++; continue; }
       if (!(msg.body !== undefined && msg.body !== "") && !msg.body_ref) { res.no_body++; continue; }
       res.candidates.push({ id: msg.id, session: sid, state: msg.state, body_bytes: msg.body_bytes });
       // reason 按终态记：升级过的记 timeout（它就是超时升级来的），其余记它自己的终态

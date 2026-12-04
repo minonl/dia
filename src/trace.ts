@@ -29,6 +29,7 @@ const MIRROR: Record<string, Level> = {
   "inject.verified": "debug",
   "inject.failed": "info",
   "inject.skipped": "debug",
+  "inject.retry_soon": "debug",
   "read.observed": "debug",
   "context.exposed": "debug",
   acked: "info",

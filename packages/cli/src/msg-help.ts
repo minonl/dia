@@ -17,7 +17,7 @@ export const MSG_HELP = `dia msg —— 跨会话消息（单一存储：~/.dia/
   dia msg migrate [--dry-run|--apply]   # 旧 ~/.dia/msg → ~/.dia/collab/inbox（默认只报告）
   dia msg analyze-storage [--json]      # 只读体检：v1 残留 / v2 现状 / 事件流健康度
   dia msg burn [--closed] [--dry-run|--apply]   # 正文即焚：终态消息的 body 批量清掉（日常由 upkeep 自动清；这里手动兜底，默认 dry-run）
-  dia msg upkeep | dia msg retry | dia msg escalate --due | dia msg dsh [install|check]
+  dia msg upkeep | dia msg retry | dia msg retry-soon <id> | dia msg escalate --due | dia msg dsh [install|check]
 
   --wake / --no-wake：**一般不需要**。唤醒策略默认按 kind 自动：
       question/handoff → 立即唤醒（resume:true）；notify/reply → 只入队（resume:false，不花 token）。

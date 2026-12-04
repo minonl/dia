@@ -34,6 +34,16 @@ const UNDELIVERABLE_GRACE_MS = 10 * 60_000;
 const SESSION_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 /** ACP 后台通知子命令（`dia msg notify-acp <session> <id>`）：由 startAcpNotify spawn，不面向用户。 */
 export const ACP_NOTIFY_ENTRY = "notify-acp";
+/** 短重试子命令（`dia msg retry-soon <id>`）：由 spawnRetrySoon 拉起，用户也可手动跑一次。 */
+export const RETRY_SOON_ENTRY = "retry-soon";
+
+/** 短重试节奏：15s → 30s → 60s（每条各自 ±20% jitter），总 TTL 120s。
+ *  为什么需要：`E_API_BUSY` 之后只靠 `dia job`（300s 粒度）时，question/handoff 最坏要等数分钟才把人叫醒。 */
+export const RETRY_SOON_DELAYS_MS = [15_000, 30_000, 60_000];
+export const RETRY_SOON_TTL_MS = 120_000;
+/** 总尝试上限：与 `retryDue()` 的 `max` 同一口径（attempts>=3 时 dia job 也不再重投），
+ *  避免短重试把消息的尝试次数刷超、反而让常规重投彻底失效。 */
+export const RETRY_SOON_MAX_ATTEMPTS = 3;
 
 export interface ActorRef {
   session_id: string;
@@ -690,6 +700,9 @@ function tryOpencodeApi(msg: MessageV2, rec: SessionRecord, decision?: { wake: b
   trace.fact({ event: "inject.failed", msg_id: msg.id, thread_id: msg.thread_id, transport: "opencode-api", attempt, error_code: code, resume: wake });
   recordAttempt(msg, attempt, code);
   msg.notify = { channel: "mailbox-only", reason: code };
+  // 需要唤醒 + 对方忙：立刻起一个 detached 短重试（15s→30s→60s），别让人等 `dia job` 的 300s 粒度。
+  // notify/reply 忙时不拉任何进程（只告知的消息没有「尽快叫醒」的必要，保持安静）。
+  if (code === "E_API_BUSY" && wake) spawnRetrySoon(msg);
   return msg;
 }
 
@@ -725,6 +738,165 @@ function logApiDelivery(
       duration_ms: r.duration_ms, text_bytes: r.text_bytes,
     }) + "\n", { mode: 0o600 });
   } catch { /* 同上 */ }
+}
+
+// ── 短重试（retry-soon）────────────────────────────────────────────────────────
+// 为什么有它：`E_API_BUSY` 之后只靠 `dia job`（300s 粒度）时，question/handoff 最坏要等数分钟才把人叫醒。
+// 形态照抄 startAcpNotify：detached 子进程 + 日志 `collab/deliver/api-retry-<id>.log`；
+// 单条消息一把锁 `collab/deliver/retry-<id>.lock`（防 dia job 与 send 同时拉起两份）。
+// **只对需要唤醒的消息生效**（notify/reply 忙时保持安静，不拉任何进程）。
+
+function retryLockPath(id: string): string { return join(root(), "deliver", `retry-${id}.lock`); }
+
+/** 陈旧判定：有 pid 且进程活着 → 不算陈旧；进程已死 → 立即回收；无 pid 的老文件 → 超过 TTL 判陈旧。 */
+function retryLockStale(path: string): boolean {
+  try {
+    const info = (() => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } })();
+    if (info?.pid) { try { process.kill(info.pid, 0); return false; } catch { return true; } }
+    return Date.now() - statSync(path).mtimeMs > RETRY_SOON_TTL_MS + 30_000;
+  } catch { return true; }
+}
+
+function retryLockHeld(id: string): boolean {
+  const path = retryLockPath(id);
+  return existsSync(path) && !retryLockStale(path);
+}
+
+/** 占锁（O_EXCL）：拿不到就说明已有 retry-soon 在跑这条消息。 */
+function acquireRetryLock(id: string): boolean {
+  const path = retryLockPath(id);
+  ensureDir(dirname(path));
+  for (let i = 0; i < 3; i++) {
+    try {
+      writeFileSync(path, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: "wx", mode: 0o600 });
+      return true;
+    } catch (e: any) {
+      if (e?.code !== "EEXIST") return false;
+      if (!retryLockStale(path)) return false;
+      try { rmSync(path, { force: true }); } catch { /* ignore */ }
+    }
+  }
+  return false;
+}
+
+function releaseRetryLock(id: string): void {
+  const path = retryLockPath(id);
+  try {
+    const info = (() => { try { return JSON.parse(readFileSync(path, "utf8")); } catch { return null; } })();
+    if (info?.pid && info.pid !== process.pid) return; // 不是我的锁（被回收过），别乱删
+  } catch { /* 文件已不在 */ }
+  try { rmSync(path, { force: true }); } catch { /* ignore */ }
+}
+
+function retrySoonSchedule(): number[] {
+  const raw = String(process.env.DIA_MSG_RETRY_SOON_SCHEDULE || "").trim();
+  if (!raw) return RETRY_SOON_DELAYS_MS;
+  const xs = raw.split(",").map((s) => Number(s.trim())).filter((n) => Number.isFinite(n) && n >= 0);
+  return xs.length ? xs : RETRY_SOON_DELAYS_MS;
+}
+
+function retrySoonTtl(): number {
+  const n = Number(process.env.DIA_MSG_RETRY_SOON_TTL_MS || "");
+  return Number.isFinite(n) && n > 0 ? n : RETRY_SOON_TTL_MS;
+}
+
+function retrySoonMaxAttempts(): number {
+  const n = Number(process.env.DIA_MSG_RETRY_MAX_ATTEMPTS || "");
+  return Number.isFinite(n) && n > 0 ? n : RETRY_SOON_MAX_ATTEMPTS;
+}
+
+function appendRetryLog(id: string, line: string): void {
+  try {
+    const dir = join(root(), "deliver");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    appendFileSync(join(dir, `api-retry-${id}.log`), `${now()} ${line}\n`, { mode: 0o600 });
+  } catch { /* 日志不能反过来阻断投递 */ }
+}
+
+const sleepAsync = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+const jitter = (ms: number): number => Math.round(ms * (0.8 + Math.random() * 0.4));
+
+/** 起一个 detached 短重试进程；返回是否真的拉起了（用于测试断言「notify 忙时 0 次 spawn」）。 */
+export function spawnRetrySoon(msg: MessageV2): boolean {
+  const hit = findIn(msg.to.session_id, msg.id);
+  const cur = hit?.msg ?? msg;
+  if (cur.injected_at) return false;
+  if ((cur.attempts || 0) >= retrySoonMaxAttempts()) {
+    appendRetryLog(msg.id, `retry-soon skipped reason=attempt-cap attempts=${cur.attempts || 0} max=${retrySoonMaxAttempts()}`);
+    return false;
+  }
+  if (retryLockHeld(msg.id)) return false; // 已有一份在跑
+  let fd: number | undefined;
+  try {
+    const logPath = join(root(), "deliver", `api-retry-${msg.id}.log`);
+    mkdirSync(dirname(logPath), { recursive: true, mode: 0o700 });
+    fd = openSync(logPath, "a", 0o600);
+    const child = spawn(process.execPath, [process.argv[1], "msg", RETRY_SOON_ENTRY, msg.id], {
+      detached: true, stdio: ["ignore", fd, fd], cwd: process.cwd(), env: { ...process.env },
+    });
+    child.unref();
+  } catch (e: any) {
+    appendRetryLog(msg.id, `retry-soon spawn failed error=${String(e?.code || e).slice(0, 60)}`);
+    return false;
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore */ } }
+  }
+  trace.fact({
+    event: "inject.retry_soon", msg_id: msg.id, thread_id: msg.thread_id, transport: "opencode-api",
+    attempt: (cur.attempts || 0), note: `scheduled delays_ms=${retrySoonSchedule().join(",")} max_attempts=${retrySoonMaxAttempts()} ttl_ms=${retrySoonTtl()}`,
+  });
+  appendRetryLog(msg.id, `retry-soon scheduled delays_ms=${retrySoonSchedule().join(",")} ttl_ms=${retrySoonTtl()}`);
+  return true;
+}
+
+/** `dia msg retry-soon <id>` 的实现：按 schedule 逐轮重投，成功即写 `inject.verified`/`injected_at` 并退出。
+ *  用尽/超 TTL 时**什么都不改**：消息上仍有 `next_retry_at`，交回 `dia job` 的常规重试（不搞第二套重试状态机）。
+ *  返回结果供子进程 exit code 用（0=投递成功）。 */
+export async function retrySoon(
+  id: string,
+  opts: { schedule?: number[]; ttlMs?: number } = {},
+): Promise<{ ok: boolean; attempts: number; reason?: string }> {
+  const hit = findAny(id);
+  if (!hit) return { ok: false, attempts: 0, reason: "E_NOT_FOUND" };
+  const sid = hit.msg.to.session_id;
+  if (hit.msg.injected_at) return { ok: true, attempts: hit.msg.attempts || 0, reason: "already-injected" };
+  if (!acquireRetryLock(id)) {
+    appendRetryLog(id, "retry-soon skipped reason=lock-held");
+    return { ok: false, attempts: hit.msg.attempts || 0, reason: "E_LOCKED" };
+  }
+  const schedule = opts.schedule ?? retrySoonSchedule();
+  const ttl = opts.ttlMs ?? retrySoonTtl();
+  const cap = retrySoonMaxAttempts();
+  const started = Date.now();
+  let attempts = hit.msg.attempts || 0;
+  appendRetryLog(id, `retry-soon start attempts=${attempts} schedule_ms=${schedule.join(",")} ttl_ms=${ttl} max_attempts=${cap}`);
+  try {
+    for (let round = 1; round <= schedule.length; round++) {
+      const elapsed = Date.now() - started;
+      if (elapsed > ttl) { appendRetryLog(id, `retry-soon stop reason=ttl elapsed=${elapsed}ms`); return { ok: false, attempts, reason: "E_TTL" }; }
+      if (attempts >= cap) { appendRetryLog(id, `retry-soon stop reason=attempt-cap attempts=${attempts}`); return { ok: false, attempts, reason: "E_ATTEMPT_CAP" }; }
+      const delay = jitter(schedule[round - 1]);
+      await sleepAsync(delay);
+      let r: { ok: boolean; channel: string; reason?: string };
+      try {
+        r = deliverApi(sid, id, {});
+      } catch (e: any) {
+        r = { ok: false, channel: "mailbox-only", reason: String(e?.message || e).slice(0, 80) };
+      }
+      attempts = findIn(sid, id)?.msg.attempts ?? attempts + 1;
+      appendRetryLog(id, `retry-soon round=${round} delay_ms=${delay} attempts=${attempts} ok=${r.ok} channel=${r.channel}${r.reason ? ` reason=${r.reason}` : ""}`);
+      trace.fact({
+        event: "inject.retry_soon", msg_id: id, thread_id: hit.msg.thread_id, transport: "opencode-api",
+        attempt: attempts, ...(r.ok ? {} : { error_code: r.reason || "E_RETRY_FAILED" }),
+        note: `round=${round} delay_ms=${delay} ok=${r.ok} channel=${r.channel}${r.reason ? ` reason=${r.reason}` : ""}`,
+      });
+      if (r.ok) return { ok: true, attempts };
+    }
+    appendRetryLog(id, `retry-soon exhausted attempts=${attempts}（交回 dia job 常规重试）`);
+    return { ok: false, attempts, reason: "E_EXHAUSTED" };
+  } finally {
+    releaseRetryLock(id);
+  }
 }
 
 /** CLI `dia msg deliver --transport opencode-api`：手动重投一次，返回结果供 exit code 用。
@@ -791,6 +963,7 @@ const STEP_OF: Record<string, string> = {
   "inject.failed": "inject.failed",
   // 唤醒闸门跳过的通道（skip_reason=kind）与短重试的调度/每轮结果：让「为什么没走 tmux」可解释
   "inject.skipped": "inject.skipped",
+  "inject.retry_soon": "inject.retry_soon",
   "read.observed": "delivered",
   "context.exposed": "exposed",
   acked: "acked",

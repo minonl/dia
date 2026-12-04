@@ -10,7 +10,7 @@ import * as paths from "./paths.ts";
 export type EventName =
   | "send.accepted" | "send.failed"
   | "inject.attempted" | "inject.failed" | "inject.verified"
-  | "inject.skipped"
+  | "inject.skipped" | "inject.retry_soon"
   | "read.observed" | "context.exposed"
   | "acked" | "replied" | "closed" | "escalated" | "deliver.uncertain";
 

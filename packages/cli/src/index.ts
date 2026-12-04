@@ -836,6 +836,15 @@ async function msgCli(argv: string[]): Promise<number> {
     if (!r.ok) err(`E_ACP_NOTIFY: ${r.reason}`);
     return r.ok ? 0 : 1;
   }
+  if (sub === collab.RETRY_SOON_ENTRY) {
+    // 内部子命令（也允许手动跑一次）：`E_API_BUSY` 后的短重试，15s→30s→60s，成功即写 inject.verified/injected_at。
+    const id = positional(args)[0];
+    if (!id) { err(`usage: dia msg ${collab.RETRY_SOON_ENTRY} <id>`); return 2; }
+    const r = await collab.retrySoon(id);
+    if (asJson) { out(JSON.stringify(r, null, 1)); return r.ok ? 0 : 1; }
+    out(`${id}\tretry-soon ok=${r.ok} attempts=${r.attempts}${r.reason ? ` reason=${r.reason}` : ""}`);
+    return r.ok ? 0 : 1;
+  }
   if (sub === "dsh") {
     const act = positional(args)[0] || "check";
     const profile = flag(args, "--profile");

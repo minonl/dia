@@ -48,6 +48,7 @@ import { propose } from "../../../src/proposal.ts";
 import { runJob, runJobCapture, jobRootResolved, refreshJobCopy } from "../../../src/job.ts";
 import * as service from "../../../src/service.ts";
 import { helpGate, helpRequested, renderHelp, warnUnknownFlags } from "./help.ts";
+import { guideCli, capabilitiesCli } from "./guide.ts";
 
 function out(s: string) { process.stdout.write(s + "\n"); }
 function err(s: string) { process.stderr.write(s + "\n"); }
@@ -2117,7 +2118,7 @@ const BUILTIN_COMMANDS = new Set([
   "kb", "ingest", "audit", "freeze", "guard", "run", "resume", "persona", "doctor", "deps", "cache",
   "env", "kit", "service", "wt", "cmd", "collab", "whoami", "in", "out", "ack", "reply", "close", "show",
   "msg", "agents", "team", "job", "price", "version", "update", "postinstall", "migrate",
-  "graph", "task", "wb", "beat", "claim", "claims", "unclaim",
+  "graph", "task", "wb", "beat", "claim", "claims", "unclaim", "guide", "capabilities",
 ]);
 
 export async function main(rawArgv: string[]): Promise<number> {
@@ -2140,6 +2141,9 @@ export async function main(rawArgv: string[]): Promise<number> {
   const gate = helpGate(cmd, argv.slice(1));
   if (gate !== null) return gate;
   if (cmd === "version" || cmd === "--version") { out(`dia ${cliVersion()}`); return 0; }
+  // 入口优先：装完就能自解释（内容随 dist 分发，不读仓库路径）
+  if (cmd === "guide") return guideCli(argv.slice(1), cliVersion());
+  if (cmd === "capabilities") return capabilitiesCli(argv.slice(1), cliVersion());
   if (cmd === "update") {
     const check = has(argv, "--check");
     const cur = cliVersion();

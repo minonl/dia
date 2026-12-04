@@ -32,10 +32,12 @@
     "bench:kb": "bun experiments/kb-bench.ts",
     "golden:kb": "bun experiments/kb-golden.ts",
     "docs:index": "node scripts/docs-index.mjs",
-    "docs:check": "node scripts/docs-index.mjs --check && node scripts/gen-user-docs.mjs --check",
+    "docs:check": "node scripts/docs-index.mjs --check && node scripts/gen-user-docs.mjs --check && node scripts/guide-gen.mjs --check",
     "docs:links": "node scripts/docs-link-check.mjs",
+    "guide:gen": "node scripts/guide-gen.mjs",
+    "guide:check": "node scripts/guide-gen.mjs --check",
     "postinstall": "node scripts/postinstall.mjs",
-    "docs:gen": "node scripts/docs-index.mjs && node scripts/gen-user-docs.mjs"
+    "docs:gen": "node scripts/docs-index.mjs && node scripts/gen-user-docs.mjs && node scripts/guide-gen.mjs"
   },
   "license": "MIT",
   "packageManager": "pnpm@12.5.1",

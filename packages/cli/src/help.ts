@@ -221,6 +221,8 @@ export const HELP_TEXTS: Record<string, string> = {
     `dia (嗲) — agent framework
 
 usage:
+  dia guide [<topic>] [--json]            # 装完先跑这个：场景 → 命令 → 何时用；--json 机器可读
+  dia capabilities [--json]               # 全量能力表（command/usage/when/effect/docs），一次 dump 够规划
   dia kb index [--root DIR] [--db PATH] [--json]
   dia kb search <query> [--root DIR] [--db PATH] [--limit N] [--json]
   dia kb query <query> [--root DIR] [--db PATH] [--limit N] [--json] [--full] [--bytes] [--auto-index]
@@ -322,6 +324,20 @@ usage:
   "kb":
     `用法: dia kb index|search|query|review|path|lint|get [--root DIR] [--db PATH] [--json]
       dia --persona ID kb <cmd>   # persona 作用域（知识根/数据根/域命令委派）`,
+  "guide":
+    `用法: dia guide [<topic>] [--json]
+
+  dia guide                      # 一屏索引：主题 → 首条命令 → 何时用
+  dia guide msg|wt|wb|kb|persona|job
+                                 # 该主题全文（Markdown 原样；内容随 dist 分发，离线可用）
+  dia guide --json               # {schema, version, topics[], actions[]}（actions 与 capabilities 同表）
+
+  改内容：docs/guide/*.md（front-matter: title/when/commands）；\`bun run guide:gen\` 重新生成。`,
+  "capabilities":
+    `用法: dia capabilities [--json]
+
+  打印全部动作：command / usage / when / effect(read|write|external) / docs(guide 主题#小节) / aliases。
+  effect=write 会改本地状态，external 会起进程/联网/改宿主 —— 规划前先看 effect。`,
   "ingest":
     `用法: dia ingest sessions [--source dsh|opencode|all] [--domain dabo|yan] [--since ISO] [--limit N] [--json]
       dia ingest git --repo DIR [--since DATE] [--limit N] [--json]`,

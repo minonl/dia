@@ -1018,7 +1018,8 @@ async function msgCli(argv: string[]): Promise<number> {
       return collabCli([sub, ...args]);
     }
     if (sub === "deliver") {
-      const posArgs = positional(args);
+      // 布尔开关必须登记：`--wake --transport opencode-api` 里 `--wake` 不吃下一个 token
+      const posArgs = positional(args, new Set(["--wait", "--force", "--wake"]));
       // 兼容 `deliver <ses_id> <id>`：第一个参数是收件人
       const to = normalizeTo(flag(args, "--to") ?? (posArgs.length > 1 ? posArgs[0] : undefined));
       const id = posArgs.length > 1 && !has(args, "--to") ? posArgs[1] : posArgs[0];
@@ -1027,8 +1028,12 @@ async function msgCli(argv: string[]): Promise<number> {
       const transport = flag(args, "--transport") || "file";
       if (!["file", "tmux", "acp", "opencode-api"].includes(transport)) { err(`E_USAGE: --transport 必须是 file|tmux|acp|opencode-api`); return 2; }
       // 子进程参数：只保留与「投递这一条」有关的 flag（--wait 由子进程自己加）
+      // 布尔 flag 一律「只带名字」：`--wake` 后面跟 `--transport X` 时若按取值转发，
+      // 会把 `--transport` 当成 `--wake` 的值，子进程直接 E_USAGE（父进程已打印 dispatched）。
       const extra: string[] = [];
-      for (const a of ["--force", "--timeout", "--wake"]) if (has(args, a)) extra.push(a, flag(args, a) ?? "");
+      for (const a of ["--force", "--wake"]) if (has(args, a)) extra.push(a);
+      const timeout = flag(args, "--timeout");
+      if (timeout && !timeout.startsWith("-")) extra.push("--timeout", timeout);
       const rest = [to, id, ...extra, "--transport", transport];
       if (!has(args, "--wait")) {
         const child = spawnDetachedDelivery(rest);

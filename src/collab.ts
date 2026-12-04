@@ -84,7 +84,7 @@ export interface MessageV2 {
   injected_at?: string;
   /** 本次发送的投递结果（不持久化语义，仅返回给调用方显示） */
   notify?: { channel: "tmux" | "webhook" | "acp" | "opencode-api" | "mailbox-only"; reason?: string };
-  /** opencode-api 成功入队的时间（幂等短路：有值就不再重复推同一封） */
+  /** opencode-api 成功入队的时间（**仅可观测**；去重靠 `injected_at`，不靠这个字段） */
   api_queued_at?: string;
   /** api 投递元信息：resume=false 只入队、不唤醒，token 不涨 */
   api_delivery?: { resume: boolean; at: string; message_id?: string; duration_ms?: number };
@@ -485,6 +485,8 @@ function notify(msg: MessageV2): MessageV2 {
   const rec = readSession(msg.to.session_id);
   const apiMode = apiChannelMode();
   const api = apiEligible(rec, apiMode);
+  // 开关 off 与「本来就不够格（非 opencode / 非 ses_ id）」要能分开：前者是急停，后者是没通道
+  const apiOff = apiMode === "off" && apiEligible(rec, "auto").ok;
   if (rec?.pane) {
     const r = tryTmux(msg, rec.pane);
     if (r.ok) return r.msg;
@@ -496,7 +498,7 @@ function notify(msg: MessageV2): MessageV2 {
   if (rec?.host === "opencode" && rec.acp_cmd) return startAcpNotify(msg, rec);
   if (process.env.DIA_MSG_WEBHOOK_URL) return tryWebhook(msg, process.env.DIA_MSG_WEBHOOK_URL);
   if (api.ok && rec) return tryOpencodeApi(msg, rec);
-  return mailboxOnly(msg, "E_NO_CHANNEL");
+  return mailboxOnly(msg, apiOff ? "E_API_OFF" : "E_NO_CHANNEL");
 }
 
 /** 降级到纯邮箱：必须留事件，否则 `dia msg trace` 什么都看不到。 */
@@ -632,11 +634,6 @@ function tryWebhook(msg: MessageV2, url: string): MessageV2 {
  *  失败（无 server / 404 / 409 / 超时 / 输出不可信）一律回退 mailbox-only 并记 `inject.failed(E_API_*)`，
  *  与 webhook 通道的行为一致：**绝不阻断 send**。 */
 function tryOpencodeApi(msg: MessageV2, rec: SessionRecord): MessageV2 {
-  if (msg.api_queued_at) {
-    // 幂等短路：同一封已经入队过，重投不再推第二次
-    msg.notify = { channel: "opencode-api", reason: "duplicate" };
-    return msg;
-  }
   const attempt = (msg.attempts || 0) + 1;
   const wake = !!msg.wake;
   trace.fact({ event: "inject.attempted", msg_id: msg.id, thread_id: msg.thread_id, transport: "opencode-api", attempt });

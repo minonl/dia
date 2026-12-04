@@ -86,7 +86,7 @@ init() → session/load { sessionId, cwd, mcpServers: [] } → session/prompt
 | `E_API_EXIT` | 非 0 退出且认不出原因 |
 | `E_NO_CHANNEL` | 双门槛不满足（`host !== "opencode"` 或 id 不形如 `ses_*`） |
 
-- 幂等：`api_queued_at` 本地短路 + 已 `injected_at` 的消息不再被 `retryDue` 重推；`attempts<3` 兜底。crash 窗口最多重复一次，指针里带 `id` 可判重。
+- 去重：以 `injected_at` 为准 —— 已注入的消息 `retryDue` 不再重推；`attempts<3` 兜底。`api_queued_at` / `api_delivery` **只是可观测字段**（何时入队、是否唤醒），不承担幂等保证。crash 窗口最多重复一次，指针里带 `id` 可判重。
 - 手动重投：`dia msg deliver <ses_id> <id> --transport opencode-api [--wake] [--wait]`。
 - 排障：`DIA_MSG_API_BIN` 可换可执行文件（测试用 `tests/fixtures/fake-opencode-api.sh`）。
 

@@ -1656,7 +1656,19 @@ export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}
   const ttlMs = opts.ttlMs ?? Number(process.env.DIA_MSG_TTL_MS || 4 * 3600_000);
   const out: { id: string; session: string; channel: string; reason?: string }[] = [];
   const alive = new Set(listSessions().map((s) => s.session_id));
-  const skipBurned = (m: MessageV2) => Boolean(m.legacy || m.burned_at || m.exhausted_at || m.injected_at);
+  // 队列接受 ≠ 被消费：`injected_at` 只代表「宿主收进了 inbox」（2026-12-04 实测：reply 入队 4 分钟后
+  // 才被用户输入顺带物化）。给宿主一个宽限窗口；超窗仍未消费 → 重投，并在 promote 窗口后强制唤醒一次。
+  const queueGraceMs = Math.max(0, Number(process.env.DIA_MSG_QUEUE_GRACE_MS ?? 10 * 60_000));
+  const promoteAfterMs = Math.max(0, Number(process.env.DIA_MSG_PROMOTE_AFTER_MS ?? 30 * 60_000));
+  const consumed = (m: MessageV2) => Boolean(m.delivered_at || m.exposed_at || m.acked_at);
+  const skipBurned = (m: MessageV2) => {
+    if (m.legacy || m.burned_at || m.exhausted_at || consumed(m)) return true;
+    if (m.injected_at) {
+      const at = Date.parse(m.injected_at);
+      if (Number.isFinite(at) && nowMs - at < queueGraceMs) return true; // 刚入队，别催
+    }
+    return false;
+  };
   for (const rec of listSessions()) {
     const sid = rec.session_id;
     for (const f of listInboxFiles(sid)) {
@@ -1679,22 +1691,43 @@ export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}
       // 与 short-retry 的互斥放在**真正投递**这一步（delivery claim），而不是「谁在排队」：
       // 用 retry 锁跳过会让 job 被一个正在 sleep 的 short-retry 饿死（最长 120s），
       // 急消息就又躺死了（P1）。claim 是 O_EXCL 的，拿不到就跳过，两次投递不可能同时发生。
-      const claimed = withDeliveryClaim(m.id, () => notify(m));
+      // 入队超过 promote 窗口仍未被消费 → 这次强制唤醒（否则 reply/notify 只会再排一次队，永远不动）
+      const queuedAge = m.injected_at ? nowMs - Date.parse(m.injected_at) : NaN;
+      const promote =
+        !wake &&
+        promoteAfterMs > 0 &&
+        Number.isFinite(queuedAge) &&
+        queuedAge >= promoteAfterMs &&
+        (m.attempts || 0) < 2;
+      const target = promote ? ({ ...m, wake: true } as MessageV2) : m;
+      if (promote) appendRetryLog(m.id, "retry promote wake=true（入队后长期未被消费）");
+      const claimed = withDeliveryClaim(m.id, () => notify(target));
       if (!claimed.ok) { appendRetryLog(m.id, "retry skipped reason=delivery-claim（另一条投递路径正在投）"); continue; }
       out.push({ id: m.id, session: sid, channel: claimed.value.notify?.channel || "mailbox-only", reason: claimed.value.notify?.reason });
     }
   }
-  // 目标会话**没有任何记录**（收件箱没人认领）：过了宽限期仍无人认领 ⇒ 无从投递，焚正文。
-  // 宽限期是给「先发消息、会话稍后才启动」留的余地；有记录就一律不焚（重启回来的会话还要读）。
+  // 目标会话**没有任何记录**（收件箱没人认领）：过了宽限期仍未收敛 ⇒ 明确收敛为 escalated。
+  // 之前这里直接焚正文且不改 state（2026-12-04 实测：state=pending + 正文已删 = 僵尸消息，
+  // 发送方永远等不到人）。从未送达的消息正文必须留着（#296 同口径）。
   for (const sid of allSessionsWithInbox()) {
     if (!SESSION_RE.test(sid) || alive.has(sid)) continue;
     for (const f of listInboxFiles(sid)) {
       const m = readJson<MessageV2>(f);
-      if (!m || m.legacy || m.burned_at || m.injected_at) continue;
-      if (TERMINAL.includes(m.state) || m.state === "escalated") continue;
+      if (!m || m.legacy || m.burned_at) continue;
+      if (TERMINAL.includes(m.state)) continue;
       const created = Date.parse(m.created_at);
       if (Number.isNaN(created) || nowMs - created <= UNDELIVERABLE_GRACE_MS) continue;
-      if (burnInbox(sid, m.id, "undeliverable")) out.push({ id: m.id, session: sid, channel: "none", reason: "undeliverable" });
+      try {
+        mutate(sid, m.id, (x) => {
+          x.state = "escalated";
+          x.escalated_at = now();
+        });
+        trace.fact({
+          event: "escalated", msg_id: m.id, thread_id: m.thread_id,
+          actor: "retry-due-orphan", to_state: "escalated", note: "收件会话已不存在",
+        });
+        out.push({ id: m.id, session: sid, channel: "none", reason: "orphan" });
+      } catch { /* 单条失败不影响整轮 */ }
     }
   }
   return out;

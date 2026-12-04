@@ -169,14 +169,17 @@ describe("正文即焚：超时 / 不可投递", () => {
     expect(m.burned_at).toBeUndefined();
   });
 
-  test("目标会话不存在（过宽限期）→ burn_reason=undeliverable", () => {
-    // 没有 ses_ghost 的会话记录：这个收件箱没人读
+  test("目标会话不存在（过宽限期）→ 收敛为 escalated，正文保留（2026-12-04 改为不焚）", () => {
+    // 没有 ses_ghost 的会话记录：这个收件箱没人读。从未送达 ⇒ 正文必须留（#296 同口径），
+    // 但状态要明确收敛（此前是「焚正文 + state 仍 pending」的僵尸消息）。
     seed({ id: "m-ghost", sid: "ses_ghost", body: "幽灵正文", ageMs: 11 * 60_000 });
     const r = run(["retry", "--json"]);
     expect(r.status).toBe(0);
     const m = readMsg("ses_ghost", "m-ghost");
-    expect(m.burn_reason).toBe("undeliverable");
-    expect(m.body).toBe("");
+    expect(m.state).toBe("escalated");
+    expect(m.escalated_at).toBeTruthy();
+    expect(m.body).toBe("幽灵正文");
+    expect(m.burned_at).toBeUndefined();
   });
 
   test("目标会话不存在但还在宽限期内 → 不焚（留给稍后启动的会话）", () => {
@@ -197,13 +200,13 @@ describe("正文即焚：超时 / 不可投递", () => {
     expect(m.burned_at).toBeUndefined();
   });
 
-  test("完全没有会话记录（超过宽限期）→ 焚 undeliverable", () => {
+  test("完全没有会话记录（超过宽限期）→ escalated（无人认领），正文保留", () => {
     seed({ id: "m-nobody", sid: "ses_nobody", body: "无人认领正文", ageMs: 60 * 60_000 });
     expect(run(["upkeep", "--json"]).status).toBe(0);
     const m = readMsg("ses_nobody", "m-nobody");
-    expect(m.burn_reason).toBe("undeliverable");
-    expect(m.body).toBe("");
-    expect(m.body_sha256).toBe(sha("无人认领正文"));
+    expect(m.state).toBe("escalated");
+    expect(m.body).toBe("无人认领正文");
+    expect(m.burned_at).toBeUndefined();
   });
 });
 

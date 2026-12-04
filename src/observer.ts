@@ -136,6 +136,39 @@ export function jobInterval(): number | undefined {
   } catch { return undefined; }
 }
 
+/** 在 PATH 里找可执行文件绝对路径。launchd/cron 的 PATH 不含 ~/.yan-agent/bin，
+ *  投递又靠裸 `opencode` ⇒ 必须把绝对路径钉进定时任务（2026-12-04 E_API_SPAWN 事故）。 */
+export function resolveOnPath(name: string, envPath = process.env.PATH || ""): string | null {
+  for (const dir of envPath.split(":")) {
+    if (!dir) continue;
+    const p = join(dir, name);
+    try { if (existsSync(p)) return p; } catch { /* ignore */ }
+  }
+  return null;
+}
+
+export interface DurableJobState {
+  registered: boolean;
+  /** 调度载体是否真的在位（plist / systemd unit / crontab 条目） */
+  carrier: boolean;
+  interval?: number;
+}
+
+/** 定时任务的**真实**状态：registry 登记 ≠ 调度器里还在（2026-11-13/12-04 两次事故）。 */
+export function jobState(name: string): DurableJobState {
+  let reg: any = null;
+  try {
+    reg = (JSON.parse(readFileSync(join(job.jobRootResolved(), "tasks", "registry.json"), "utf8"))?.tasks || {})[name] || null;
+  } catch { /* none */ }
+  if (!reg) return { registered: false, carrier: false };
+  const n = Number(String(reg.interval ?? "").trim());
+  return {
+    registered: true,
+    carrier: carrierPresent(reg, name),
+    interval: Number.isFinite(n) && n > 0 ? n : undefined,
+  };
+}
+
 function readInterval(opts: ObserveOptions): number | undefined {
   try {
     const raw = JSON.parse(readFileSync(boardFile(opts), "utf8"));
@@ -280,9 +313,17 @@ function ensureTask(NAME: string, subcmd: string, desc: string, desired = DEFAUL
     if (!bin.startsWith("/")) return "E_NO_DIA_BIN: 找不到 dia 的绝对路径（设 DIA_BIN）";
 
     const interval = normInterval(desired);
-    const envPrefix = ["DIA_ROOT", "DIA_HOME"]
-      .filter((k) => process.env[k])
-      .map((k) => `${k}='${String(process.env[k]).replace(/'/g, "'\\''")}'`)
+    const envPairs: [string, string][] = [];
+    // 钉 PATH：launchd/cron 的默认 PATH 不含 ~/.yan-agent/bin、~/.local/bin ⇒ 裸命令 127 / E_API_SPAWN
+    if (process.env.PATH) envPairs.push(["PATH", process.env.PATH]);
+    for (const k of ["DIA_ROOT", "DIA_HOME"] as const) {
+      if (process.env[k]) envPairs.push([k, String(process.env[k])]);
+    }
+    // msg-upkeep 会 spawn `opencode api`：把绝对路径钉进 DIA_MSG_API_BIN（缺则启动时 100% E_API_SPAWN）
+    const apiBin = NAME === "msg-upkeep" ? process.env.DIA_MSG_API_BIN || resolveOnPath("opencode") : null;
+    if (apiBin) envPairs.push(["DIA_MSG_API_BIN", apiBin]);
+    const envPrefix = envPairs
+      .map(([k, v]) => `${k}='${v.replace(/'/g, "'\\''")}'`)
       .join(" ");
     const cmd = `${envPrefix ? envPrefix + " " : ""}'${bin}' ${subcmd}`;
 
@@ -292,7 +333,12 @@ function ensureTask(NAME: string, subcmd: string, desc: string, desired = DEFAUL
     if (key) {
       const reg = tasks[key] || {};
       const sameInterval = Number(String(reg.interval ?? "").trim()) === interval;
-      const sameCmd = String(reg.cmd || "").includes(subcmd.split(" ")[0] === "msg" ? "msg upkeep" : "collab observe");
+      const regCmd = String(reg.cmd || "");
+      // cmd 也要对齐：老注册没有钉 PATH/DIA_MSG_API_BIN → 同样算「需重装」，否则永远修不好 E_API_SPAWN
+      const sameCmd =
+        regCmd.includes(subcmd.split(" ")[0] === "msg" ? "msg upkeep" : "collab observe") &&
+        regCmd.includes("PATH=") &&
+        (!apiBin || regCmd.includes("DIA_MSG_API_BIN="));
       // 注册在但载体丢了（plist / systemd unit / crontab 条目被删）→ 必须重装
       if (sameInterval && sameCmd && carrierPresent(reg, NAME)) {
         job.pinJobRoot(job.jobRootResolved()); // 已正确 → 顺手落钉，之后永不被 legacy 抢走

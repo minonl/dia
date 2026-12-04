@@ -247,7 +247,8 @@ describe("正常流程自己收尾：reply / close / upkeep", () => {
 
   test("upkeep 自动清扫历史终态；跑第二次没有任何新增（幂等）", () => {
     session("ses_a");
-    seed({ id: "m-hist-esc", sid: "ses_a", body: "历史升级正文", state: "escalated", ageMs: 6 * 3600_000 });
+    seed({ id: "m-hist-esc", sid: "ses_a", body: "历史升级正文", state: "escalated", ageMs: 6 * 3600_000,
+      injectedAt: new Date(Date.now() - 6 * 3600_000).toISOString() });
     seed({ id: "m-hist-closed", sid: "ses_a", body: "历史关闭正文", state: "closed" });
     seed({ id: "m-live", sid: "ses_a", body: "还活着的正文", state: "pending", ageMs: 60_000 });
 
@@ -334,15 +335,32 @@ describe("dia msg burn（兜底批量，默认 dry-run）", () => {
     expect(d.candidates.map((c: any) => c.id)).toEqual(["m-closed"]);
   });
 
-  test("默认收 escalated（历史遗留：升级时就该焚的那批），按 timeout 记", () => {
+  test("默认收「已送达后升级」的 escalated，按 timeout 记", () => {
     session("ses_a");
-    seed({ id: "m-esc", sid: "ses_a", body: "升级遗留正文", state: "escalated", ageMs: 6 * 3600_000 });
+    seed({
+      id: "m-esc", sid: "ses_a", body: "升级遗留正文", state: "escalated", ageMs: 6 * 3600_000,
+      injectedAt: new Date(Date.now() - 6 * 3600_000).toISOString(),
+    });
     expect(json(run(["burn", "--json"]).stdout).candidates.map((c: any) => c.id)).toEqual(["m-esc"]);
     expect(run(["burn", "--apply", "--json"]).status).toBe(0);
     const m = readMsg("ses_a", "m-esc");
     expect(m.body).toBe("");
     expect(m.burn_reason).toBe("timeout");
     expect(m.body_sha256).toBe(sha("升级遗留正文"));
+  });
+
+  // #296（2026-12-04 实测 825 条）：escalateDue 给「从未送达」留了正文，burnTerminal 却把它烧了
+  test("从未送达（无 injected_at）的 escalated：burnTerminal 不得焚正文", () => {
+    session("ses_a");
+    seed({ id: "m-never2", sid: "ses_a", body: "没送到过的正文", state: "escalated", ageMs: 6 * 3600_000 });
+    const d = json(run(["burn", "--json"]).stdout);
+    expect(d.candidates.map((c: any) => c.id)).not.toContain("m-never2");
+    expect(d.kept_undelivered).toBe(1);
+
+    expect(run(["burn", "--apply", "--json"]).status).toBe(0);
+    const m = readMsg("ses_a", "m-never2");
+    expect(m.body).toBe("没送到过的正文");
+    expect(m.burned_at).toBeUndefined();
   });
 });
 

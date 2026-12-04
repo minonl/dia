@@ -103,6 +103,9 @@ describe("升级迁移：旧产物（无索引块）→ postinstall → 收敛",
       expect(first.status).toBe(0);
       expect(first.stdout).toContain("已重渲染 1 个 persona");
       expect(first.stdout).toContain("mig2");
+      // 摘要必须带备份目录：自动重渲染覆盖了宿主产物，这是唯一能回滚的线索
+      expect(first.stdout).toContain("覆盖前备份 →");
+      expect(first.stdout).toContain(join("backups", "render-"));
 
       const second = sb.run(["postinstall"]);
       expect(second.status).toBe(0);

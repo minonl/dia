@@ -1378,6 +1378,9 @@ export interface RenderMigration {
   drift: number;
   /** 实际写回的产物条数 */
   applied?: number;
+  /** 本次重渲染前的备份目录（`<data>/backups/render-<ts>/`）；没写盘就没有。
+   *  必须显示给用户：迁移是自动的，出错时唯一能回滚的就是这个目录。 */
+  backups?: string[];
   error?: string;
 }
 
@@ -1404,7 +1407,7 @@ export function migrateRendered(opts: { dryRun?: boolean } = {}): RenderMigratio
       if (!chk.drift.length) { rows.push({ id: p.id, version: eff.version, action: "ok", drift: 0 }); continue; }
       if (opts.dryRun) { rows.push({ id: p.id, version: eff.version, action: "would-render", drift: chk.drift.length }); continue; }
       const res = render(p.id, { version: eff.version });
-      rows.push({ id: p.id, version: eff.version, action: "rendered", drift: chk.drift.length, applied: res.drift.length });
+      rows.push({ id: p.id, version: eff.version, action: "rendered", drift: chk.drift.length, applied: res.drift.length, backups: res.backups });
     } catch (e: any) {
       rows.push({ id: p.id, version: eff.version, action: "error", drift: 0, error: String(e?.message || e).split("\n")[0] });
     }

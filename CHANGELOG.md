@@ -4,6 +4,48 @@
 
 ## Unreleased
 
+### feat(msg): 唤醒闸门 —— 「是否唤醒」在选通道之前算一次（tmux/ACP 不再无条件唤醒）
+
+⚠️ **行为变化**：以前只有 `opencode-api` 通道按 kind 决定 `resume`，`tmux` / `ACP` 两条通道**无条件唤醒**
+（tmux 注入末尾 `send-keys Enter` 会提交、ACP 会跑完整一轮）——本机 0 pane / 0 acp_cmd 掩盖了这个语义分裂，
+换台机器就是「`notify` 也烧 token」。现在：
+
+- `notify()` 在**选通道之前**算一次 `decideWake`（显式覆盖 > `--requires-reply` > kind），把 `wake` 传给所有通道；
+- `wake === false`（notify / reply）：**跳过 tmux 与 ACP**，继续走 `webhook → opencode-api(resume:false) → mailbox`；
+- `wake === true`（question / handoff / `--requires-reply` / `--wake`）：优先级照旧 `tmux → ACP → webhook → opencode-api → mailbox`；
+- 跳过必须可解释：新增事件 `inject.skipped`（`transport=tmux|acp`、`skip_reason=kind`、`wake_by=…`），
+  `dia msg status` 的时间线里也能看到 —— **有 pane 却没走 tmux 不等于通道坏了**；
+- 测试：`tests/msg-wake-gate.test.ts` 五个用例（pane/notify 不注入、pane/question 注入、acp/notify 不 spawn、
+  acp/handoff 仍 spawn、`--wake` 覆盖 notify 放行 tmux）。原有 tmux/ACP 用例改为显式 `--kind question|handoff`（意图未变）。
+
+### feat(msg): `E_API_BUSY` 后的短重试 `dia msg retry-soon <id>`（question/handoff 不再等数分钟）
+
+- 只对**需要唤醒**的消息生效：`opencode-api` 返回 `E_API_BUSY` 且 `decideWake===true` 时，起一个 detached 短重试；
+- 节奏：15s → 30s → 60s（各自 ±20% jitter），最多 3 轮、总 TTL 120s；成功即写 `inject.verified` + `injected_at` 并退出；
+- 单条消息一把锁 `collab/deliver/retry-<id>.lock`（O_EXCL + pid 存活判定），防 `dia job` 与 `send` 同时拉起两份；
+  进程形态照抄 `startAcpNotify`（detached + 日志 `collab/deliver/api-retry-<id>.log`，逐轮一行）；
+- **不与 `dia job` 双打**：总尝试上限与 `retryDue(max=3)` 同口径（`attempts>=3` 就停），用尽后消息上的
+  `next_retry_at` 原样保留、交回常规重试链路；`notify`/`reply` 忙时**不拉任何进程**（保持安静）；
+- 事件：`inject.retry_soon`（调度一行 + 每轮一行，失败带 `error_code`）；
+- 可调：`DIA_MSG_RETRY_SOON_SCHEDULE`（逗号分隔 ms，测试用）/ `DIA_MSG_RETRY_SOON_TTL_MS` / `DIA_MSG_RETRY_MAX_ATTEMPTS`；
+- 测试：`tests/msg-retry-soon.test.ts`（先 409 后 ok 的成功路径 + 事件顺序、用尽 3 轮上限不越界、notify 忙 0 次 spawn）。
+
+### fix(msg): #290 —— thread 满 3 次往返时 `reply` 明确拒绝（exit 2 + 指引），新增 `--new-thread`
+
+- 以前满 3 次往返的 thread 上 `dia msg reply` 被拒，但退出码混在 22 里、stdout 没有明确指引，发送方会以为「已经回复了」；
+- 现在：**exit 2** + stdout 中文指引「该 thread 已满 3 次往返，请新开线程或转人工（可加 `--new-thread` 自动续）」，
+  不打印任何形似成功的摘要，不产生 `replied` 事件、不落新消息（拒绝发生在写之前）；
+- 新增 `--new-thread`：满时自动新开线程（subject 前缀 `续 <原 thread id>`，`hops` 归零，
+  `refs.continued_from=<原 thread>` / `refs.continued_from_msg=<原消息>`），原消息仍标 `replied`；
+- `dia msg status` 增加 `thread`(id#seq) / `refs` / `续接自=<原 thread>`，续接关系可直接读出；
+- 测试：`tests/msg-reply-thread-full.test.ts`（满 thread 直接 reply → exit 2 + 无 replied 事件；`--new-thread` → 新 thread + refs 指回）。
+
+### chore: 上轮 P3 两条
+
+- `dia postinstall` 的升级迁移摘要现在也**打印备份目录**（`<data>/backups/render-<ts>/`）——
+  自动重渲染会覆盖宿主产物，备份目录是唯一能回滚的东西；
+- `docs/guide/msg.md` §2 的等价命令列补上 `dia msg status`，并同步唤醒闸门 / 短重试 / `--new-thread` 的说明（`bun run guide:gen`）。
+
 ### fix(guide): 升级迁移（`postinstall`/`update` 重渲染）+ msg 唤醒说明 + `--help` 同源 + 二级命令自检
 
 验证位对 PR #289 的阻塞项修复（agent md 注入索引块后，存量安装一升级 `--check`/`verify` 就红）：

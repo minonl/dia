@@ -6,6 +6,21 @@
 
 （暂无）
 
+## 0.3.5 — 2026-12-04
+
+### fix(msg): 调度、状态与数据保护（#295 / #296 / 队列冻结）
+
+- **#295 `msg-upkeep` 定时不可靠**：`ensureTask` 生成 cmd 时钉 `PATH` 与 `DIA_MSG_API_BIN`（绝对路径），
+  launchd/cron 下不再因为找不到 `opencode` 而 100% `E_API_SPAWN`；老注册缺钉会被判定需重装。
+  新增 `observer.jobState()`（登记 ≠ 载体在位），`dia collab status` 如实输出 `msg-upkeep` 状态，
+  `dia doctor` 增加 `collab.upkeep` 检查。
+- **#296 未送达的消息被焚正文**：`burnTerminal` 跳过 `state=escalated && !injected_at`，并记 `kept_undelivered`。
+- **队列解冻**：`retryDue` 不再把 `injected_at` 当终态 —— 入队后超过 `DIA_MSG_QUEUE_GRACE_MS`（默认 10 分钟）
+  仍无 `delivered_at/exposed_at/acked_at` 视为「未被消费」并重投；非唤醒类消息入队超过
+  `DIA_MSG_PROMOTE_AFTER_MS`（默认 30 分钟）仍未消费则本次强制 `wake=true`。
+  已消费的消息永不重投。
+- **孤儿收件箱**（收件会话无记录）：不再「焚正文 + state 仍 pending」，改为收敛为 `escalated` 并保留正文。
+
 ## 0.3.4 — 2026-12-04
 
 ### feat(msg): 唤醒闸门 —— 「是否唤醒」在选通道之前算一次（tmux/ACP 不再无条件唤醒）

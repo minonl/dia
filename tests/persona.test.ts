@@ -2,6 +2,7 @@ import { describe, expect, test, beforeAll } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { withDiaIndex } from "../src/dia-index.ts";
 
 /** 新布局：版本槽位 = <semver>+g<sha>（同 semver 不同 commit 并存） */
 function slotDir(root: string, id: string, prefix = "0.1.0"): string {
@@ -64,8 +65,8 @@ describe("persona", () => {
   });
 
   test("remove deletes rendered file", () => {
-    // restore managed file first
-    writeFileSync(join(agents, "dabo.md"), "---\ndescription: dabo\nmode: primary\n---\nYou are dabo.\n");
+    // restore managed file first（= dia 自己的渲染产物：正文 + 固定的能力索引块）
+    writeFileSync(join(agents, "dabo.md"), withDiaIndex("---\ndescription: dabo\nmode: primary\n---\nYou are dabo.\n"));
     const r = persona.remove("dabo");
     expect(r.removed.length).toBe(1);
     expect(existsSync(join(agents, "dabo.md"))).toBe(false);

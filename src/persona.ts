@@ -10,6 +10,7 @@ import * as active from "./active.ts";
 import { parseJsonc, setTopLevelKey } from "./jsonc.ts";
 import * as paths from "./paths.ts";
 import * as access from "./persona-access.ts";
+import { withDiaIndex } from "./dia-index.ts";
 
 // 目录惰性解析（测试与多 persona 场景 env 会变）
 const dataDir = () => paths.diaHome();
@@ -305,9 +306,11 @@ export function install(from: string, opts: { ref?: string; host?: string; home?
     const srcReal = realpathSync(src.dir);
     const entryReal = realpathSync(entryAbs);
     if (!entryReal.startsWith(srcReal + sep)) throw new Error("E_MANIFEST: entry escapes persona dir");
-    // 期望字节：声明了 access 时是「源 + 合成规则」，否则就是源字节（零回归）
+    // 期望字节：源（声明了 access 时是「源 + 合成规则」）+「dia 能力索引」块。
+    // 索引块让装完的 agent 自己就能找到 `dia guide`（见 src/dia-index.ts），是渲染契约的一部分，
+    // 所以 --check / verify / install 三处用同一个 withDiaIndex()，不各写一套。
     composed = composeEntry(m, acc.state, entryAbs);
-    const expectedEntry = composed ? Buffer.from(composed.text) : readFileSync(entryAbs);
+    const expectedEntry = Buffer.from(withDiaIndex(composed ? composed.text : readFileSync(entryAbs, "utf8")));
     const dest = join(opencodeAgents(), `${m.id}.md`);
     opencodeDest = dest;
     if (existsSync(dest) && !readFileSync(dest).equals(expectedEntry)) {
@@ -437,9 +440,8 @@ export function install(from: string, opts: { ref?: string; host?: string; home?
       }
       const entryAbs2 = resolve(target, entry!);
       if (!entryAbs2.startsWith(resolve(target) + sep)) throw new Error("E_MANIFEST: entry escapes persona dir");
-      // 声明了 access → 写合成后的字节；否则按原字节复制（零回归）
-      if (composed) writeFileSync(dest, composed.text);
-      else cpSync(entryAbs2, dest);
+      // 声明了 access → 源 + 合成规则；否则就是源字节。两种情况都追加能力索引块。
+      writeFileSync(dest, withDiaIndex(composed ? composed.text : readFileSync(entryAbs2, "utf8")));
       rendered.push(dest);
     }
 
@@ -945,7 +947,7 @@ export function verify(id: string, version?: string): VerifyResult {
         const dest = join(opencodeAgents(), `${id}.md`);
         if (entry && lock.renderedHashes?.[dest]) {
           const want = composeEntry(m, st, resolve(dir, entry), recordedHome);
-          if (want && shaStr(want.text) !== lock.renderedHashes[dest]) {
+          if (want && shaStr(withDiaIndex(want.text)) !== lock.renderedHashes[dest]) {
             issues.push(`access 合成与 lock 记录不一致（重跑 dia persona render ${id}）`);
           }
         }
@@ -1228,7 +1230,7 @@ export function render(id: string, opts: { host?: string; home?: string; check?:
       report.missing = access.countMissingRules(destNow, composed.text, effHome);
       report.skipped = composed.skipped;
     }
-    const wantHash = composed ? shaStr(composed.text) : shaFile(agentSrc);
+    const wantHash = shaStr(withDiaIndex(composed ? composed.text : readFileSync(agentSrc, "utf8")));
     if (!existsSync(agentDest)) drift.push({ path: agentDest, action: "missing" });
     else if (shaFile(agentDest) !== wantHash) drift.push({ path: agentDest, action: "changed" });
   }
@@ -1287,8 +1289,7 @@ export function render(id: string, opts: { host?: string; home?: string; check?:
   }
   if (agentDest && agentSrc) {
     mkdirSync(dirname(agentDest), { recursive: true });
-    if (composed) writeFileSync(agentDest, composed.text);
-    else cpSync(agentSrc, agentDest);
+    writeFileSync(agentDest, withDiaIndex(composed ? composed.text : readFileSync(agentSrc, "utf8")));
   }
   if (codexDest && codexSrc) { mkdirSync(dirname(codexDest), { recursive: true }); cpSync(codexSrc, codexDest); }
   // 旧 HOME 的 agent md / codex AGENTS.md：本次已不再产出 → **先备份再删**（lock 里记为 renderedRetired）

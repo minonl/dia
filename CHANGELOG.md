@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+（暂无）
+
+## 0.3.4 — 2026-12-04
+
 ### feat(msg): 唤醒闸门 —— 「是否唤醒」在选通道之前算一次（tmux/ACP 不再无条件唤醒）
 
 ⚠️ **行为变化**：以前只有 `opencode-api` 通道按 kind 决定 `resume`，`tmux` / `ACP` 两条通道**无条件唤醒**
@@ -24,8 +28,9 @@
 - 节奏：15s → 30s → 60s（各自 ±20% jitter），最多 3 轮、总 TTL 120s；成功即写 `inject.verified` + `injected_at` 并退出；
 - 单条消息一把锁 `collab/deliver/retry-<id>.lock`（O_EXCL + pid 存活判定），防 `dia job` 与 `send` 同时拉起两份；
   进程形态照抄 `startAcpNotify`（detached + 日志 `collab/deliver/api-retry-<id>.log`，逐轮一行）；
-- **不与 `dia job` 双打**：总尝试上限与 `retryDue(max=3)` 同口径（`attempts>=3` 就停），用尽后消息上的
-  `next_retry_at` 原样保留、交回常规重试链路；`notify`/`reply` 忙时**不拉任何进程**（保持安静）；
+- **不与 `dia job` 双打**：真正投递走 `collab/deliver/deliver-<id>.lock` 的 delivery claim（`retryDue` 与 `retrySoon` 共用），
+  拿不到就跳过；`retrySoon` 每轮 sleep 后重读 `injected_at`，已送达即退出。**刻意不用** `retry-<id>.lock` 让 job 跳过 ——
+  那会让 job 被「正在 sleeping 的短重试」饿死 120s；失败消息交回常规重试链路；`notify`/`reply` 忙时**不拉任何进程**（保持安静）；
 - 事件：`inject.retry_soon`（调度一行 + 每轮一行，失败带 `error_code`）；
 - 可调：`DIA_MSG_RETRY_SOON_SCHEDULE`（逗号分隔 ms，测试用）/ `DIA_MSG_RETRY_SOON_TTL_MS` / `DIA_MSG_RETRY_MAX_ATTEMPTS`；
 - 测试：`tests/msg-retry-soon.test.ts`（先 409 后 ok 的成功路径 + 事件顺序、用尽 3 轮上限不越界、notify 忙 0 次 spawn）。

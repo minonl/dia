@@ -238,9 +238,11 @@ describe("deliver --wake 与 --transport 的参数排列", () => {
 describe("tmux 失败后能否轮到 opencode-api", () => {
   test("tmux 回读失败（未验证）+ api 可用 → 回退到 opencode-api，不是 mailbox", () => {
     session("ses_b", "opencode", "%1");
-    const r = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s"],
+    // kind=question：唤醒闸门放行 tmux（notify 会被有意跳过，见 msg-wake-gate.test.ts）
+    const r = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s", "--kind", "question"],
       { FAKE_TMUX_SCENARIO: "no-readback", FAKE_API_SCENARIO: "ok", DIA_TMUX_INJECT_TIMEOUT_MS: "300" });
-    expect(r.stdout).toContain("notified=opencode-api(queued)");
+    // question 本来是唤醒语义：回退到 api 后仍是 resume:true（不因回退降级成排队）
+    expect(r.stdout).toContain("notified=opencode-api(woken)");
     expect(r.stdout).not.toContain("mailbox-only");
     const ev = readFileSync(join(root, "collab", "events", new Date().toISOString().slice(0, 7) + ".jsonl"), "utf8");
     // 顺序钉死：tmux 尝试 → tmux 注入失败 → opencode-api 成功（只 toContain 钉不住先后）
@@ -256,7 +258,7 @@ describe("tmux 失败后能否轮到 opencode-api", () => {
 
   test("tmux 正常 → 仍走 tmux（优先级未破坏，且不碰 api）", () => {
     session("ses_b", "opencode", "%1");
-    const r = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s"],
+    const r = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s", "--kind", "question"],
       { FAKE_TMUX_SCENARIO: "idle", FAKE_API_SCENARIO: "ok" });
     expect(r.stdout).toContain("notified=tmux");
     expect(lines().length).toBe(0);
@@ -264,7 +266,7 @@ describe("tmux 失败后能否轮到 opencode-api", () => {
 
   test("tmux 失败 + 开关 off → mailbox-only，且保留 tmux 原始错误码（不是 E_NO_CHANNEL）", () => {
     session("ses_b", "opencode", "%1");
-    const r = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s"],
+    const r = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s", "--kind", "question"],
       { FAKE_TMUX_SCENARIO: "no-readback", DIA_TMUX_INJECT_TIMEOUT_MS: "300", DIA_MSG_OPENCODE_API: "off" });
     expect(r.stdout).toContain("notified=mailbox-only(E_INJECT_UNVERIFIED)");
     expect(lines().length).toBe(0);

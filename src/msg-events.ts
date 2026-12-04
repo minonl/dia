@@ -10,6 +10,7 @@ import * as paths from "./paths.ts";
 export type EventName =
   | "send.accepted" | "send.failed"
   | "inject.attempted" | "inject.failed" | "inject.verified"
+  | "inject.skipped"
   | "read.observed" | "context.exposed"
   | "acked" | "replied" | "closed" | "escalated" | "deliver.uncertain";
 
@@ -27,6 +28,9 @@ export interface MsgEvent {
   /** opencode-api 通道的 resume 值（true=唤醒 / false=只入队）；其他通道不写。
    *  加这个字段是为了让 `dia msg status` 能看出「先排队、后被唤醒」的转折，不靠猜。 */
   resume?: boolean;
+  /** 通道被**主动跳过**的原因（目前只有 `kind`：唤醒闸门判定「只告知」，tmux/ACP 只能靠提交送达 → 不注入）。
+   *  有这个字段才解释得清「有 pane 却没走 tmux」不是通道坏了。 */
+  skip_reason?: string;
   latency_ms?: number;
   /** 汇总事件的补充说明（如 `scanned=822 burned=606`）；逐消息事件不写 */
   note?: string;
@@ -70,6 +74,7 @@ export function timeline(id: string): TraceRow[] {
       e.transport ? `transport=${e.transport}` : "",
       e.attempt !== undefined ? `attempt=${e.attempt}` : "",
       e.resume !== undefined ? `resume=${e.resume}` : "",
+      e.skip_reason ? `skip_reason=${e.skip_reason}` : "",
       e.error_code ? `error=${e.error_code}` : "",
       e.latency_ms !== undefined ? `latency=${e.latency_ms}ms` : "",
       e.to_state ? `state=${e.to_state}` : "",

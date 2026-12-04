@@ -478,8 +478,28 @@ function recordAttempt(msg: MessageV2, attempt: number, errorCode?: string) {
   writeAtomic(hit.path, JSON.stringify(hit.msg, null, 1) + "\n");
 }
 
+/** 唤醒决定的**唯一**入口（载体：消息上的显式覆盖 / requires_reply / kind）。
+ *  notify() 在**选通道之前**算一次，然后把 `wake` 传给每条通道：
+ *  只有「靠提交/跑完整轮送达」的通道（tmux / ACP）需要它，opencode-api 自己也能按 kind 决定 resume，
+ *  但两边必须同源，否则就会出现「tmux 烧 token、api 只入队」这种同一封信两种语义。 */
+export function wakeDecisionFor(msg: { kind: string; wake?: boolean; requires_reply?: boolean }): { wake: boolean; by: WakeBy } {
+  const override = typeof msg.wake === "boolean" ? msg.wake : undefined;
+  return decideWake(msg.kind, { override, requiresReply: msg.requires_reply === true });
+}
+
+/** 唤醒闸门：`wake===false` 时属于「只告知」的消息，tmux/ACP 一律不走（它们只能靠注入+提交送达，
+ *  等价于强制唤醒）。跳过也要留痕（`inject.skipped` + `skip_reason`），否则运维会以为 tmux 坏了。 */
+function skipWake(msg: MessageV2, transport: "tmux" | "acp", by: WakeBy): void {
+  trace.fact({
+    event: "inject.skipped", msg_id: msg.id, thread_id: msg.thread_id, transport,
+    skip_reason: "kind", note: `skip_reason=kind wake_by=${by}`,
+  });
+}
+
 /** 尽力注入一次消息指针；返回带 notify 结果的消息快照。
  *  通道优先级：tmux(pane) → ACP(仅 opencode + acp_cmd) → webhook → opencode-api → mailbox-only。
+ *  **唤醒闸门在选通道之前**：`decideWake` 为 false 的消息跳过 tmux/ACP（它们只能靠提交送达），
+ *  继续走 webhook / opencode-api(`resume:false`) / mailbox。
  *  webhook 排在新通道之前：已经配了 webhook 的机器行为完全不变（向后兼容优先）。
  *  **降级到 mailbox-only 一定写 `inject.failed`**（error_code 至少 E_NO_CHANNEL）——静默降级是之前的 bug。 */
 function notify(msg: MessageV2): MessageV2 {
@@ -488,17 +508,24 @@ function notify(msg: MessageV2): MessageV2 {
   const api = apiEligible(rec, apiMode);
   // 开关 off 与「本来就不够格（非 opencode / 非 ses_ id）」要能分开：前者是急停，后者是没通道
   const apiOff = apiMode === "off" && apiEligible(rec, "auto").ok;
+  const decision = wakeDecisionFor(msg);
   if (rec?.pane) {
-    const r = tryTmux(msg, rec.pane);
-    if (r.ok) return r.msg;
-    // tmux 失败（忙/离线/未验证）但还有别的通道可用 → 继续往下走；一个都没有就保留 tmux 的错误码
-    const hasAcp = rec.host === "opencode" && !!rec.acp_cmd;
-    if (!process.env.DIA_MSG_WEBHOOK_URL && !hasAcp && !api.ok) return r.msg;
+    if (!decision.wake) skipWake(msg, "tmux", decision.by);
+    else {
+      const r = tryTmux(msg, rec.pane);
+      if (r.ok) return r.msg;
+      // tmux 失败（忙/离线/未验证）但还有别的通道可用 → 继续往下走；一个都没有就保留 tmux 的错误码
+      const hasAcp = rec.host === "opencode" && !!rec.acp_cmd;
+      if (!process.env.DIA_MSG_WEBHOOK_URL && !hasAcp && !api.ok) return r.msg;
+    }
   }
-  // 异步 ACP：send 立即返回，子进程在后台跑完整一轮
-  if (rec?.host === "opencode" && rec.acp_cmd) return startAcpNotify(msg, rec);
+  // 异步 ACP：send 立即返回，子进程在后台跑完整一轮（= 强唤醒，所以同样受闸门约束）
+  if (rec?.host === "opencode" && rec.acp_cmd) {
+    if (decision.wake) return startAcpNotify(msg, rec);
+    skipWake(msg, "acp", decision.by);
+  }
   if (process.env.DIA_MSG_WEBHOOK_URL) return tryWebhook(msg, process.env.DIA_MSG_WEBHOOK_URL);
-  if (api.ok && rec) return tryOpencodeApi(msg, rec);
+  if (api.ok && rec) return tryOpencodeApi(msg, rec, decision);
   return mailboxOnly(msg, apiOff ? "E_API_OFF" : "E_NO_CHANNEL");
 }
 
@@ -636,10 +663,10 @@ function tryWebhook(msg: MessageV2, url: string): MessageV2 {
  *  重投沿用原消息 kind / requires_reply，不因重试被降级成排队。
  *  失败（无 server / 404 / 409 / 超时 / 输出不可信）一律回退 mailbox-only 并记 `inject.failed(E_API_*)`，
  *  与 webhook 通道的行为一致：**绝不阻断 send**。 */
-function tryOpencodeApi(msg: MessageV2, rec: SessionRecord): MessageV2 {
+function tryOpencodeApi(msg: MessageV2, rec: SessionRecord, decision?: { wake: boolean; by: WakeBy }): MessageV2 {
   const attempt = (msg.attempts || 0) + 1;
-  const override = typeof msg.wake === "boolean" ? msg.wake : undefined;
-  const { wake, by: wakeBy } = decideWake(msg.kind, { override, requiresReply: msg.requires_reply === true });
+  const d = decision ?? wakeDecisionFor(msg);
+  const { wake, by: wakeBy } = d;
   trace.fact({ event: "inject.attempted", msg_id: msg.id, thread_id: msg.thread_id, transport: "opencode-api", attempt, resume: wake });
   const r = deliverViaApi(msg, { wake });
   logApiDelivery(msg, attempt, r, wake, wakeBy);
@@ -715,8 +742,9 @@ export function deliverApi(
   if (!el.ok || !rec) {
     const code: ApiFailureCode = el.reason || "E_NO_CHANNEL";
     const attempt = (hit.msg.attempts || 0) + 1;
-    const override = opts.wake !== undefined ? opts.wake : (typeof hit.msg.wake === "boolean" ? hit.msg.wake : undefined);
-    const d = decideWake(hit.msg.kind, { override, requiresReply: hit.msg.requires_reply === true });
+    const d = opts.wake !== undefined
+      ? decideWake(hit.msg.kind, { override: opts.wake, requiresReply: hit.msg.requires_reply === true })
+      : wakeDecisionFor(hit.msg);
     logApiDelivery(hit.msg, attempt, { ok: false, code }, d.wake, d.by);
     trace.fact({ event: "inject.failed", msg_id: id, thread_id: hit.msg.thread_id, transport: "opencode-api", attempt, error_code: code });
     return { id, session: sid, ok: false, channel: "mailbox-only", reason: code };
@@ -724,7 +752,7 @@ export function deliverApi(
   // 手动重投 = 明确要求再推一次；去重只认 injected_at（送达事实不回滚），api_queued_at 仅可观测、不参与短路
   const m = { ...hit.msg } as MessageV2;
   if (opts.wake !== undefined) m.wake = opts.wake;
-  const out = tryOpencodeApi(m, rec);
+  const out = tryOpencodeApi(m, rec, wakeDecisionFor(m));
   return { id, session: sid, ok: out.notify?.channel === "opencode-api", channel: out.notify?.channel || "mailbox-only", reason: out.notify?.reason };
 }
 
@@ -761,6 +789,8 @@ const STEP_OF: Record<string, string> = {
   "inject.attempted": "inject.attempted",
   "inject.verified": "inject.verified",
   "inject.failed": "inject.failed",
+  // 唤醒闸门跳过的通道（skip_reason=kind）与短重试的调度/每轮结果：让「为什么没走 tmux」可解释
+  "inject.skipped": "inject.skipped",
   "read.observed": "delivered",
   "context.exposed": "exposed",
   acked: "acked",
@@ -809,6 +839,7 @@ export function status(id: string): MessageStatus {
       e.attempt !== undefined ? `attempt=${e.attempt}` : "",
       e.resume !== undefined ? `resume=${e.resume}` : "",
       e.error_code ? `error=${e.error_code}` : "",
+      e.skip_reason ? `skip_reason=${e.skip_reason}` : "",
       e.to_state ? `state=${e.to_state}` : "",
     ].filter(Boolean).join(" ");
     timeline.push({ ts: e.ts, step: STEP_OF[e.event] ?? e.event, ...(detail ? { detail } : {}) });

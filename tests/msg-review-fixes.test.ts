@@ -67,7 +67,7 @@ function waitFor(pred: () => boolean, ms = 10_000): boolean {
 describe("评审修复 1：ACP 子进程 spawn 失败必须落 inject.failed（防无限重投）", () => {
   test("同步：notify-acp 不再崩进程；写 inject.failed(E_ACP_SPAWN)+attempts+next_retry_at", () => {
     session("ses_spawn", { acp_cmd: "/no/such/binary-dia-test" });
-    const sent = run(["out", "--to", "ses_spawn", "--subject", "spawn", "--body", "x"], { DIA_SESSION_ID: "ses_A" });
+    const sent = run(["out", "--to", "ses_spawn", "--subject", "spawn", "--body", "x", "--kind", "handoff"], { DIA_SESSION_ID: "ses_A" });
     expect(sent.status).toBe(0);
     const id = firstId(sent.stdout);
 
@@ -94,7 +94,7 @@ describe("评审修复 1：ACP 子进程 spawn 失败必须落 inject.failed（�
 
   test("异步：send 自动通道 spawn 失败也写失败事件与退避（且落日志）", () => {
     session("ses_spawn2", { acp_cmd: "/no/such/binary-dia-test" });
-    const r = run(["out", "--to", "ses_spawn2", "--subject", "spawn-async", "--body", "x"], { DIA_SESSION_ID: "ses_A" });
+    const r = run(["out", "--to", "ses_spawn2", "--subject", "spawn-async", "--body", "x", "--kind", "handoff"], { DIA_SESSION_ID: "ses_A" });
     expect(r.stdout).toContain("notified=acp(queued)");
     const id = firstId(r.stdout);
 
@@ -206,7 +206,7 @@ describe("评审修复 3：ACP 指针 prompt 带真实 subject，并自动落 re
 describe("评审修复 4：自动 ACP 通道落日志", () => {
   test("collab/deliver/acp-auto-<id>.log 存在且有内容（能与手动 deliver-<id>.log 区分）", () => {
     session("ses_log", { acp_cmd: "/no/such/binary-dia-test" });
-    const r = run(["out", "--to", "ses_log", "--subject", "log", "--body", "x"], { DIA_SESSION_ID: "ses_A" });
+    const r = run(["out", "--to", "ses_log", "--subject", "log", "--body", "x", "--kind", "handoff"], { DIA_SESSION_ID: "ses_A" });
     const id = firstId(r.stdout);
     const log = join(root, "collab", "deliver", `acp-auto-${id}.log`);
     const ok = waitFor(() => existsSync(log) && readFileSync(log, "utf8").length > 0);

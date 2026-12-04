@@ -22,6 +22,8 @@ export const MSG_HELP = `dia msg —— 跨会话消息（单一存储：~/.dia/
   --wake / --no-wake：**一般不需要**。唤醒策略默认按 kind 自动：
       question/handoff → 立即唤醒（resume:true）；notify/reply → 只入队（resume:false，不花 token）。
       只有想临时改这一条的行为时才显式覆盖（随消息持久化，重投沿用）。
+      唤醒闸门在**选通道之前**生效：不需要唤醒的消息会跳过 tmux/ACP（它们只能靠提交送达），
+      只走 opencode-api(resume:false) 或 mailbox；跳过会记 inject.skipped(skip_reason=kind)。
 
   通道顺序 tmux → ACP → webhook → opencode-api → mailbox-only；降级 mailbox-only 不丢消息（还在 inbox）。
   排查：dia msg status <id> / dia msg trace <id>（notified=(woken|queued)）；主题全文：dia guide msg

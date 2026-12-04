@@ -150,6 +150,8 @@ bun src/cli.ts version  # 直接跑源码
 
 | 命令 | 用法 | 说明 |
 |---|---|---|
+| `guide` | `dia guide [<topic>] [--json]` | 装完先跑这个：场景 → 命令 → 何时用；--json 机器可读 |
+| `capabilities` | `dia capabilities [--json]` | 全量能力表（command/usage/when/effect/docs），一次 dump 够规划 |
 | `kb` | `dia kb index [--root DIR] [--db PATH] [--json]` |  |
 | `kb` | `dia kb search <query> [--root DIR] [--db PATH] [--limit N] [--json]` |  |
 | `kb` | `dia kb query <query> [--root DIR] [--db PATH] [--limit N] [--json] [--full] [--bytes] [--auto-index]` |  |

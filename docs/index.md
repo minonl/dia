@@ -82,6 +82,8 @@ rm -rf ~/.dia
 
 | 命令 | 用法 | 说明 |
 |---|---|---|
+| `guide` | `dia guide [<topic>] [--json]` | 装完先跑这个：场景 → 命令 → 何时用；--json 机器可读 |
+| `capabilities` | `dia capabilities [--json]` | 全量能力表（command/usage/when/effect/docs），一次 dump 够规划 |
 | `kb` | `dia kb index [--root DIR] [--db PATH] [--json]` |  |
 | `kb` | `dia kb search <query> [--root DIR] [--db PATH] [--limit N] [--json]` |  |
 | `kb` | `dia kb query <query> [--root DIR] [--db PATH] [--limit N] [--json] [--full] [--bytes] [--auto-index]` |  |
@@ -170,11 +172,15 @@ rm -rf ~/.dia
 
 Agent 入口：[`llms.txt`](https://github.com/minonl/dia/blob/main/llms.txt)（全量 `llms-full.txt` 本地生成，**不入库**：`bun run docs:gen`）
 
+命令入口：装完跑 `dia guide`（场景 → 命令 → 何时用）/ `dia capabilities --json`（全量能力表）；
+主题源在 [`docs/guide/`](https://github.com/minonl/dia/blob/main/docs/guide/index.md)，设计说明见 [agent 使用入口](https://github.com/minonl/dia/blob/main/docs/agent-guidance.md)。
+
 ## 现状
 
 | 文档 | 一句话 |
 |---|---|
 | [ACP 集成与降级设计（2026-10）](acp-integration.md) | 问题：通过 ACP 是否更好？fallback 怎么做？配置失败如何降级、体验如何？ |
+| [agent 使用入口：`dia guide` + `dia capabilities`](agent-guidance.md) | 日期 2026-12-04 ｜ 状态：实现 ｜ 触发：实测中，一个 agent 为了搞清「跨会话消息为什么全是 mailbox-only」， |
 | [架构：框架 / 场景入口 / kit](architecture.md) | 本文回答一个问题：什么该留在 dabo-agent，什么该抽到独立框架。 |
 | [内置能力的分层：dia-msg 不该让用户「装」](builtin-kit-design.md) | 日期：2026-11-09 ｜ 状态：实现中（P0 已合，P1 本文档） ｜ 触发：用户质疑「dia 是命令入口，为什么内置的还要单独装？dia-msg 都算内置」 |
 | [缓存治理（`~/.dia/cache`）](cache.md) | 2026-11-18 定口径。回答三件事：cache 里是什么、什么时候可以删、什么不能靠 cache 留。 |

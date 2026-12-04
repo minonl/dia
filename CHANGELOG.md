@@ -4,7 +4,28 @@
 
 ## Unreleased
 
-（暂无）
+### feat(guide): agent 使用入口 —— `dia guide` + `dia capabilities`（装完就能自己查）
+
+问题：装完 dia 后，agent 想知道「跨会话消息 / worktree 纪律怎么用」时，只能 grep `dist/cli.js`
+或读 `src/*.ts`（实测发生过）。dia 有 45+ 篇 docs，但没有「任意 cwd、一条命令、一屏」的选择器。
+
+- **L1 `dia guide [<topic>] [--json]`**：内容源 `docs/guide/*.md`（index/msg/wt/wb/kb/persona/job，
+  front-matter `title`/`when`/`commands`）。`dia guide` 打印 ≤60 行场景索引；`dia guide msg` 打印主题全文；
+  `dia guide --json` 给 `{schema, version, topics, actions}`。内容**打进 bundle**（`packages/cli/src/guide.gen.ts`），
+  离线可用、不读运行时仓库路径。
+- **L2 `dia capabilities [--json]`**：单一元数据表 `packages/cli/src/capabilities.ts`（47 条），字段
+  `command/usage/when/effect(read|write|external)/docs/aliases`；`dia guide` 的 `actions` 复用同一张表（不做第二份数据）。
+- **安装即发现**：`dia persona add|render` 在 opencode agent md 末尾注入固定 12 行「dia 能力索引」
+  （`src/dia-index.ts`：场景 → `dia guide <topic>`、`dia capabilities --json`）。注入是渲染契约的一部分
+  （install/render/verify 同一 `withDiaIndex()`），幂等、CRLF 跟随、正文逐字节不动；存量安装升级后一次
+  `dia persona render <id>` 即收敛。
+- **防漂移**：`bun run guide:gen` 生成、`bun run guide:check` 校验（已并入 `docs:check`）。
+  `tests/guide.test.ts` 额外自检：每个 command 真在 `dia --help` 里出现、每个 `docs` 小节号真实存在、
+  顶层常用命令覆盖清单不缺项。
+- docs：`docs/agent-guidance.md`（问题 → 为什么是入口不是规则 → L1/L2 结构 → 防漂移 → 与 llms.txt/SKILL.md 的关系，含 Mermaid）；
+  `docs/guide/` 不进人读文档菜单（入口由 CLI 提供），`llms.txt`/`docs/index.md` 加了指针。
+- 兼容性说明：agent md 产物因此多一段固定块；`tests/persona*` 里「产物字节 == 源字节」的断言改为
+  「去掉索引块后逐字节相等」（正文不变这一契约仍被钉住）。
 
 ## 0.3.3 — 2026-12-04
 

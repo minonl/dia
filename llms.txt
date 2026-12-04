@@ -5,6 +5,9 @@
 ## 说明
 
 - 文档单一来源：仓库 `docs/**.md`；本文件由 `scripts/docs-index.mjs` 生成。
+- 要**跑命令**而不是读背景时：先 `dia guide`（场景索引）/ `dia guide <topic>`（主题全文），
+  机器规划用 `dia capabilities --json`（command/usage/when/effect）。设计说明：docs/agent-guidance.md。
+- 命令主题源：`docs/guide/*.md`（不进下方文档菜单）。
 - 全量内容（无摘要）：本地运行 `bun run docs:index` 生成 `llms-full.txt`（**不入库**，避免生成物重复与泄漏面）
 
 ## Docs
@@ -12,6 +15,7 @@
 ### 现状
 
 - [ACP 集成与降级设计（2026-10）](https://github.com/minonl/dia/blob/main/docs/acp-integration.md): 问题：通过 ACP 是否更好？fallback 怎么做？配置失败如何降级、体验如何？
+- [agent 使用入口：`dia guide` + `dia capabilities`](https://github.com/minonl/dia/blob/main/docs/agent-guidance.md): 日期 2026-12-04 ｜ 状态：实现 ｜ 触发：实测中，一个 agent 为了搞清「跨会话消息为什么全是 mailbox-only」，
 - [架构：框架 / 场景入口 / kit](https://github.com/minonl/dia/blob/main/docs/architecture.md): 本文回答一个问题：什么该留在 dabo-agent，什么该抽到独立框架。
 - [内置能力的分层：dia-msg 不该让用户「装」](https://github.com/minonl/dia/blob/main/docs/builtin-kit-design.md): 日期：2026-11-09 ｜ 状态：实现中（P0 已合，P1 本文档） ｜ 触发：用户质疑「dia 是命令入口，为什么内置的还要单独装？dia-msg 都算内置」
 - [缓存治理（`~/.dia/cache`）](https://github.com/minonl/dia/blob/main/docs/cache.md): 2026-11-18 定口径。回答三件事：cache 里是什么、什么时候可以删、什么不能靠 cache 留。

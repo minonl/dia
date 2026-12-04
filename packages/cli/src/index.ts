@@ -912,6 +912,15 @@ async function msgCli(argv: string[]): Promise<number> {
     out(`backlog=${st.backlog.count}  oldest=${st.backlog.oldest_age_ms}ms  orphan=${st.backlog.orphan}`);
     return 0;
   }
+  if (sub === "stale") {
+    const mins = Number(flag(args, "--older-than-min") || 30);
+    const r = collab.stalePending({ olderThanMs: Math.max(1, mins) * 60_000 });
+    if (asJson) { out(JSON.stringify(r, null, 1)); return has(args, "--check") && r.count > 0 ? 2 : 0; }
+    out(`stale=${r.count}  oldest=${Math.round(r.oldest_age_ms / 60_000)}min  limit=${mins}min`);
+    if (r.ids.length) out(`ids: ${r.ids.join(", ")}`);
+    if (!r.count) out("（没有卡住的待办）");
+    return has(args, "--check") && r.count > 0 ? 2 : 0;
+  }
   if (sub === "seen") {
     const ids = positional(args);
     if (!ids.length) { err("usage: dia msg seen <id…>"); return 2; }

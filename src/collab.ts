@@ -1487,6 +1487,29 @@ function parseSince(v: string | undefined, now: Date): Date {
 const tsOf = (s?: string) => { if (!s) return null; const t = Date.parse(s); return Number.isNaN(t) ? null : t; };
 
 /** 只读聚合：cohort 口径（按 created_at 入窗）+ backlog as-of（当前积压） */
+/** 卡住的消息：非终态、从未被消费（无 delivered/exposed/acked）、且创建超过阈值。
+ *  2026-12-04 事故：用户遇到「回执照像草稿」，但当时没有任何指标能回答「有多少条卡了多久」。
+ *  `dia doctor` 的 `collab.stale` 与 `dia msg stale --check` 都走这里。 */
+export function stalePending(opts: { now?: Date; olderThanMs?: number } = {}) {
+  const nowMs = (opts.now ?? new Date()).getTime();
+  const limit = opts.olderThanMs ?? Number(process.env.DIA_MSG_STALE_MS || 30 * 60_000);
+  const terminal = new Set(["replied", "closed", "escalated"]);
+  const rows = allMessages().filter((m) => {
+    if (m.legacy || m.burned_at || m.exhausted_at) return false;
+    if (terminal.has(m.state)) return false;
+    if (m.delivered_at || m.exposed_at || m.acked_at) return false;
+    const t = tsOf(m.created_at);
+    return t !== null && nowMs - t > limit;
+  });
+  const oldest = rows.reduce((acc, m) => Math.max(acc, nowMs - (tsOf(m.created_at) ?? nowMs)), 0);
+  return {
+    count: rows.length,
+    oldest_age_ms: oldest,
+    limit_ms: limit,
+    ids: rows.slice(0, 10).map((m) => m.id),
+  };
+}
+
 export function messageStats(opts: StatsOptions = {}) {
   const now = opts.now ?? new Date();
   const since = parseSince(opts.since, now);

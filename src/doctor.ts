@@ -341,6 +341,21 @@ function collabInboxCheck(): Check {
   } catch { return { name, status: "ok", detail: "collab 未启用（跳过）" }; }
 }
 
+/** 「卡住」比「没人读」更具体：入队/创建超过阈值仍未消费（2026-12-04 用户报的「回执照像草稿」）。 */
+function collabStaleCheck(): Check {
+  const name = "collab.stale";
+  try { if (!defaultMsg.status(undefined).enabled) return { name, status: "ok", detail: "dia-msg 未启用（跳过）" }; } catch { /* ignore */ }
+  const st = collab.stalePending({});
+  const mins = Math.round(st.limit_ms / 60_000);
+  if (!st.count) return { name, status: "ok", detail: `无超过 ${mins} 分钟未处理的消息` };
+  const oldestH = (st.oldest_age_ms / 3_600_000).toFixed(1);
+  return {
+    name,
+    status: "warn",
+    detail: `${st.count} 条超过 ${mins} 分钟未处理（最老 ${oldestH}h）；\`dia msg stale\` 看清单，\`dia msg retry\` 催投`,
+  };
+}
+
 function bootstrapCheck(): Check {
   const stamp = defaultMsg.readStamp();
   const pkg = defaultMsg.pkgVersion();
@@ -684,6 +699,7 @@ export async function run(opts: { persona?: string; core?: boolean } = {}): Prom
   checks.push(jobCopyCheck());
   checks.push(jobHealthCheck());
   checks.push(collabInboxCheck());
+  checks.push(collabStaleCheck());
 
   const wt = join(install, "packages/wt/bin/dia-wt");
   checks.push({ name: "wt", status: existsSync(wt) ? "ok" : "warn", detail: existsSync(wt) ? wt : "dia wt 未安装（npm 包不完整？npm i -g @minonl/dia@latest 重装）" });

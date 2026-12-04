@@ -792,7 +792,7 @@ async function msgCli(argv: string[]): Promise<number> {
   if (!sub || sub === "help" || sub === "--help" || sub === "-h") {
     out(`dia msg —— 跨会话消息（单一存储：~/.dia/collab/，收件人一律是会话 id）
 
-  dia msg send <ses_id> --subject S (--body B|--body-file F) [--kind K] [--requires-reply] [--to ses_id]
+  dia msg send <ses_id> --subject S (--body B|--body-file F) [--kind K] [--requires-reply] [--to ses_id] [--wake]
   dia msg inbox [--unread] [--all] [--expose] [--json]
   dia msg show <id> [--json]
   dia msg ack <id> | dia msg reply <id> --body B | dia msg close <id> --reason R
@@ -802,6 +802,8 @@ async function msgCli(argv: string[]): Promise<number> {
   dia msg analyze-storage [--json]      # 只读体检：v1 残留 / v2 现状 / 事件流健康度
   dia msg burn [--closed] [--dry-run|--apply]   # 正文即焚：终态消息的 body 批量清掉（日常由 upkeep 自动清；这里手动兜底，默认 dry-run）
   dia msg upkeep | dia msg retry | dia msg escalate --due | dia msg dsh [install|check]
+
+  --wake：opencode-api 通道下唤醒目标会话跑一轮（resume:true）。默认只入队，不花 token。
 
   （v1 的 <agent> 名投递已下线：needs-info / stuck / thread / agents / delivered 见 --help 里的替代命令）`);
     return 0;
@@ -992,6 +994,7 @@ async function msgCli(argv: string[]): Promise<number> {
         replyTo: flag(args, "--reply-to") || flag(args, "--reply-to-id"),
         idempotencyKey: flag(args, "--idempotency-key"),
         hops: flag(args, "--hops") ? Number(flag(args, "--hops")) : undefined,
+        wake: has(args, "--wake") || undefined,
       });
       if (m.reply_to) { try { collab.markReplied(m.reply_to, m.id); } catch { /* 原消息可能已关闭 */ } }
       const touchPaths = Object.values(refs).flatMap((v) => String(v).split(",")).map((x) => x.trim()).filter(Boolean);
@@ -1435,6 +1438,7 @@ async function collabCli(argv: string[]): Promise<number> {
         replyTo: flag(args, "--reply-to"),
         idempotencyKey: flag(args, "--idempotency-key"),
         hops: flag(args, "--hops") ? Number(flag(args, "--hops")) : undefined,
+        wake: has(args, "--wake") || undefined,
       });
       if (m.reply_to) { try { collab.markReplied(m.reply_to, m.id); } catch { /* 原消息可能已关闭/迁移 */ } }
       const overlaps = claims.list({}).filter((c) => touchPaths.includes(c.path) && c.holder !== m.from.session_id);

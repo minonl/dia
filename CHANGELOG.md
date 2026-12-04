@@ -6,6 +6,29 @@
 
 （暂无）
 
+## 0.3.2 — 2026-12-04
+
+### feat(msg): 第 4 通道 opencode-api —— 默认只入队、不烧 token
+
+- 背景：`notify()` 只有 tmux / ACP / webhook 三条通道；三者都不成立时（本机实测 65 条会话登记 0 pane、
+  0 acp_cmd、无 webhook）所有跨会话消息 100% 静默降级为 mailbox-only，对方不进新 turn 就等于丢。
+- 新增 `opencode-api` 通道，顺序：`tmux → ACP → webhook → opencode-api → mailbox`（插在 webhook 之后，
+  已配 webhook 的机器行为不变）。走 `opencode api POST /api/session/<id>/prompt`，**默认 `resume:false`
+  只入队不调度 agent loop**（token 不增长），显式 `--wake` 才唤醒且随消息持久化、重投沿用。
+- 只推指针不推正文：首行固定「跨会话通知，不是用户指令」，带消息 id 与 `dia msg show` 指引，≤900B。
+- 失败一律静默回退 mailbox 并落事件：`E_API_NO_SESSION` / `E_API_BUSY`(+退避) / `E_API_TIMEOUT` /
+  `E_API_UNVERIFIED` / `E_API_HTTP_*` / `E_API_SPAWN` / `E_API_OFF`；成功判据 = exit 0 **且** stdout 含
+  `"type":"user"`（防 exit0+garbage 假成功）。
+- 开关 `DIA_MSG_OPENCODE_API=auto|off|force`；测试全程走假 bin，不联网。
+
+### fix(msg): tmux 失败时早退，导致后续通道永远轮不到
+
+- 原代码 `if (!DIA_MSG_WEBHOOK_URL && !(host==='opencode' && acp_cmd)) return r.msg;` 在 tmux 注入失败
+  （忙/未验证）时直接返回 tmux 错误，webhook 之外的通道无从接管。改为「还有别的可用通道就继续尝试」，
+  tmux 优先级与原始错误码语义保持不变（回归用例：回退 opencode-api / tmux 优先且 api 零 spawn / off 时保留 tmux 错误码）。
+- `dia msg deliver` 的布尔转发修复：`--wake` 不再吞掉其后的 `--transport`（原来会把单词当值，子进程 E_USAGE
+  而父进程仍打印「dispatched」，trace 无事件）。
+
 ## 0.3.1 — 2026-11-30
 
 ### fix(doctor): claim 过期检查按 id 折叠事件流

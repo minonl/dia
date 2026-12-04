@@ -24,6 +24,9 @@ export interface MsgEvent {
   transport?: string;
   attempt?: number;
   error_code?: string;
+  /** opencode-api 通道的 resume 值（true=唤醒 / false=只入队）；其他通道不写。
+   *  加这个字段是为了让 `dia msg status` 能看出「先排队、后被唤醒」的转折，不靠猜。 */
+  resume?: boolean;
   latency_ms?: number;
   /** 汇总事件的补充说明（如 `scanned=822 burned=606`）；逐消息事件不写 */
   note?: string;
@@ -66,6 +69,7 @@ export function timeline(id: string): TraceRow[] {
     const detail = [
       e.transport ? `transport=${e.transport}` : "",
       e.attempt !== undefined ? `attempt=${e.attempt}` : "",
+      e.resume !== undefined ? `resume=${e.resume}` : "",
       e.error_code ? `error=${e.error_code}` : "",
       e.latency_ms !== undefined ? `latency=${e.latency_ms}ms` : "",
       e.to_state ? `state=${e.to_state}` : "",

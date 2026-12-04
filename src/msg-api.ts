@@ -134,6 +134,24 @@ export function classifyApiResult(exit: number | null, stdout: string, stderr: s
   return { ok: false, code: "E_API_EXIT" };
 }
 
+/**
+ * 唤醒策略（按 kind）：发送方不需要知道 `--wake`，这里按「这条消息要不要对方马上动」决定。
+ *   · question / handoff → 对方在等你回 → 立即唤醒（`resume:true`）
+ *   · notify / reply     → 只是告知 → 只入队（`resume:false`，token 不涨）
+ * 未知 kind 一律按「不唤醒」处理（保守：宁可不烧 token）。
+ */
+export function wakeForKind(kind: string): boolean {
+  return kind === "question" || kind === "handoff";
+}
+
+/**
+ * 最终 resume：显式覆盖（`--wake` / `--no-wake`，随消息持久化为 `wake:true|false`）优先，
+ * 否则回落到 kind 规则。重投沿用原消息的 kind，所以不会因为「重试」把唤醒语义改掉。
+ */
+export function resolveWake(kind: string, override?: boolean): boolean {
+  return typeof override === "boolean" ? override : wakeForKind(kind);
+}
+
 export interface DeliverOptions {
   /** 是否唤醒目标会话跑一轮（`resume:true`）。默认 false = 只入队，token 不涨。 */
   wake?: boolean;

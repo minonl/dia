@@ -6,6 +6,14 @@
 
 （暂无）
 
+## 0.3.6 — 2026-12-04
+
+### feat(msg): 卡住的待办可观测
+
+- \`collab.stalePending()\` + \`dia msg stale [--older-than-min N] [--json] [--check]\`：非终态、从未消费
+  （无 \`delivered_at/exposed_at/acked_at\`）且创建超阈值（默认 30 分钟，\`DIA_MSG_STALE_MS\` 可调）；\`--check\` 有卡住即 exit 2。
+- \`dia doctor\` 新增 \`collab.stale\`：有卡住即 \`warn\`，带条数与最老时长。
+
 ## 0.3.5 — 2026-12-04
 
 ### fix(msg): 调度、状态与数据保护（#295 / #296 / 队列冻结）

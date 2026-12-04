@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { parse as parseYaml } from "yaml";
+import { stripDiaIndex } from "../src/dia-index.ts";
 
 // persona 数据根授权合成（docs/persona-install.md §5.5）
 // 合成走 yaml 包的 Document round-trip；断言也用 yaml 解析渲染产物——
@@ -99,14 +100,17 @@ describe("① 无 access：零回归", () => {
     const dir = makePersona({ id: "plain" });
     const r = run(["persona", "add", "plain", "--from", dir]);
     expect(r.status).toBe(0);
-    expect(sha(agentDest("plain"))).toBe(sha(join(dir, "agents", "plain.md")));
+    // 正文必须逐字节不变；产物末尾多的是固定「dia 能力索引」块（安装即发现，见 src/dia-index.ts）
+    expect(stripDiaIndex(readFileSync(agentDest("plain"), "utf8")).trimEnd())
+      .toBe(readFileSync(join(dir, "agents", "plain.md"), "utf8").trimEnd());
   });
 
   test("render 产物 sha256 == 源 entry 字节", () => {
     const dir = makePersona({ id: "plain2" });
     expect(run(["persona", "add", "plain2", "--from", dir]).status).toBe(0);
     expect(run(["persona", "render", "plain2"]).status).toBe(0);
-    expect(sha(agentDest("plain2"))).toBe(sha(join(dir, "agents", "plain2.md")));
+    expect(stripDiaIndex(readFileSync(agentDest("plain2"), "utf8")).trimEnd())
+      .toBe(readFileSync(join(dir, "agents", "plain2.md"), "utf8").trimEnd());
   });
 });
 
@@ -210,7 +214,7 @@ describe("④ 去重", () => {
     ].join("\n");
     const dir = makePersona({ id: "dupe", dataRoot: "~/.dupe-agent", access: { read: true, write: true, env: true }, body });
     expect(run(["persona", "add", "dupe", "--from", dir]).status).toBe(0);
-    expect(readFileSync(agentDest("dupe"), "utf8")).toBe(body);
+    expect(stripDiaIndex(readFileSync(agentDest("dupe"), "utf8")).trimEnd()).toBe(body.trimEnd());
   });
 
   test("~ 与 $HOME 归一化后也算同键", () => {
@@ -953,7 +957,7 @@ describe("⑰ 等价规则顺序失效（added=0 但规则实际无效）", () =
     const dir = makePersona({ id, dataRoot: `~/.${id}-agent`, access: { read: true, write: true }, body });
     const r = run(["persona", "add", id, "--from", dir]);
     expect(r.status).toBe(0);
-    expect(readFileSync(agentDest(id), "utf8")).toBe(body);
+    expect(stripDiaIndex(readFileSync(agentDest(id), "utf8")).trimEnd()).toBe(body.trimEnd());
   });
 });
 

@@ -150,6 +150,8 @@ bun src/cli.ts version  # 直接跑源码
 
 | 命令 | 用法 | 说明 |
 |---|---|---|
+| `guide` | `dia guide [<topic>] [--json]` | 装完先跑这个：场景 → 命令 → 何时用；--json 机器可读 |
+| `capabilities` | `dia capabilities [--json]` | 全量能力表（command/usage/when/effect/docs），一次 dump 够规划 |
 | `kb` | `dia kb index [--root DIR] [--db PATH] [--json]` |  |
 | `kb` | `dia kb search <query> [--root DIR] [--db PATH] [--limit N] [--json]` |  |
 | `kb` | `dia kb query <query> [--root DIR] [--db PATH] [--limit N] [--json] [--full] [--bytes] [--auto-index]` |  |
@@ -193,7 +195,7 @@ bun src/cli.ts version  # 直接跑源码
 | `service` | `dia service list [--json] | show <id> [--json] | verify <id|--dir DIR> [--json]` |  |
 | `service` | `dia service health <id> [--from-wrapper --exit N --gen G] [--json]` | 0 ok/30 degraded/1 fail/31 判据不可用/2 用法 |
 | `service` | `dia service remove <id> [--json]` |  |
-| `wt` | `dia wt create|form|list|status|check|route|scope|clean|prune-merged …` |  |
+| `wt` | `dia wt create|form|list|status|check|route|scope|clean|adopt|prune-merged …` |  |
 | `cmd` | `dia cmd <name> [args…]` | 只查 persona 声明的命令（可绕开同名内置） |
 | `<persona-cmd>` | `dia <persona-cmd> [args…]` | 一级委派（内置优先） |
 | `collab` | `dia collab status|enable|disable [--persona ID]` | dia-msg 开关；enable 校正 300s 观察器定时并刷新 board，disable 一并卸载 |
@@ -203,7 +205,7 @@ bun src/cli.ts version  # 直接跑源码
 | `in` | `dia in [--unread] [--all] [--class P0,P1] [--sort priority|arrival] [--expose] [--json]` | 会话收件箱（正文内联） |
 | `out` | `dia out --to <session_id> --subject S (--body B|--body-file F) [--kind K] [--touch p1,p2] [--reply-to ID]` |  |
 | `ack` | `dia ack <id> | dia reply <id> --body B | dia close <id> --reason R | dia show <id>` |  |
-| `msg` | `dia msg send <ses_id> --subject S (--body B|--body-file F) | inbox | show <id> | ack <id> | reply <id> --body B | close <id> --reason R` |  |
+| `msg` | `dia msg send <ses_id> --subject S (--body B|--body-file F) [--kind K] [--requires-reply] [--wake|--no-wake] | inbox | show <id> | status <id> | ack <id> | reply <id> --body B | close <id> --reason R` |  |
 | `msg` | `dia msg deliver <ses_id> <id> [--transport file|tmux|acp] [--wait]` | 显式重投（默认异步；日志在 collab/deliver/） |
 | `msg` | `dia msg trace <id> | stats [--since 7d] | seen <id…> | upkeep | retry | escalate --due | dsh [install|check]` |  |
 | `msg` | `dia msg migrate [--dry-run|--apply]` | 旧 ~/.dia/msg 一次性导入 v2（默认只报告） |
@@ -224,7 +226,7 @@ bun src/cli.ts version  # 直接跑源码
 | `team` | `dia team run <id> --mock | --acp|--dsh --workspace DIR` |  |
 | `team` | `dia team gate|accept|reject|next` |  |
 | `team` | `dia team accept <id> [--note ...] [--pr N [--repo R] [--merge]]` | --pr：先验 CI，绿才接受/合并 |
-| `job` | `dia job <list|status|install|...>` | 调度适配器 |
+| `job` | `dia job <list|status|install|uninstall|adopt|bootstrap|registry|gc|logs|doctor|migrate>` | 调度适配器 |
 | `job` | `dia job migrate --from <旧 job 根> [--to DIR] [--dry-run]` | 逐条重建到当前根，校验后清旧（处理双根） |
 | `price` | `dia price list|--json` |  |
 | `postinstall` | `dia postinstall [--quiet]` | 装配内置能力（npm 拦截脚本 / ignore-scripts 时的兜底；幂等） |

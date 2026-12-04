@@ -82,6 +82,8 @@ rm -rf ~/.dia
 
 | 命令 | 用法 | 说明 |
 |---|---|---|
+| `guide` | `dia guide [<topic>] [--json]` | 装完先跑这个：场景 → 命令 → 何时用；--json 机器可读 |
+| `capabilities` | `dia capabilities [--json]` | 全量能力表（command/usage/when/effect/docs），一次 dump 够规划 |
 | `kb` | `dia kb index [--root DIR] [--db PATH] [--json]` |  |
 | `kb` | `dia kb search <query> [--root DIR] [--db PATH] [--limit N] [--json]` |  |
 | `kb` | `dia kb query <query> [--root DIR] [--db PATH] [--limit N] [--json] [--full] [--bytes] [--auto-index]` |  |
@@ -125,7 +127,7 @@ rm -rf ~/.dia
 | `service` | `dia service list [--json] | show <id> [--json] | verify <id|--dir DIR> [--json]` |  |
 | `service` | `dia service health <id> [--from-wrapper --exit N --gen G] [--json]` | 0 ok/30 degraded/1 fail/31 判据不可用/2 用法 |
 | `service` | `dia service remove <id> [--json]` |  |
-| `wt` | `dia wt create|form|list|status|check|route|scope|clean|prune-merged …` |  |
+| `wt` | `dia wt create|form|list|status|check|route|scope|clean|adopt|prune-merged …` |  |
 | `cmd` | `dia cmd <name> [args…]` | 只查 persona 声明的命令（可绕开同名内置） |
 | `<persona-cmd>` | `dia <persona-cmd> [args…]` | 一级委派（内置优先） |
 | `collab` | `dia collab status|enable|disable [--persona ID]` | dia-msg 开关；enable 校正 300s 观察器定时并刷新 board，disable 一并卸载 |
@@ -135,7 +137,7 @@ rm -rf ~/.dia
 | `in` | `dia in [--unread] [--all] [--class P0,P1] [--sort priority|arrival] [--expose] [--json]` | 会话收件箱（正文内联） |
 | `out` | `dia out --to <session_id> --subject S (--body B|--body-file F) [--kind K] [--touch p1,p2] [--reply-to ID]` |  |
 | `ack` | `dia ack <id> | dia reply <id> --body B | dia close <id> --reason R | dia show <id>` |  |
-| `msg` | `dia msg send <ses_id> --subject S (--body B|--body-file F) | inbox | show <id> | ack <id> | reply <id> --body B | close <id> --reason R` |  |
+| `msg` | `dia msg send <ses_id> --subject S (--body B|--body-file F) [--kind K] [--requires-reply] [--wake|--no-wake] | inbox | show <id> | status <id> | ack <id> | reply <id> --body B | close <id> --reason R` |  |
 | `msg` | `dia msg deliver <ses_id> <id> [--transport file|tmux|acp] [--wait]` | 显式重投（默认异步；日志在 collab/deliver/） |
 | `msg` | `dia msg trace <id> | stats [--since 7d] | seen <id…> | upkeep | retry | escalate --due | dsh [install|check]` |  |
 | `msg` | `dia msg migrate [--dry-run|--apply]` | 旧 ~/.dia/msg 一次性导入 v2（默认只报告） |
@@ -156,7 +158,7 @@ rm -rf ~/.dia
 | `team` | `dia team run <id> --mock | --acp|--dsh --workspace DIR` |  |
 | `team` | `dia team gate|accept|reject|next` |  |
 | `team` | `dia team accept <id> [--note ...] [--pr N [--repo R] [--merge]]` | --pr：先验 CI，绿才接受/合并 |
-| `job` | `dia job <list|status|install|...>` | 调度适配器 |
+| `job` | `dia job <list|status|install|uninstall|adopt|bootstrap|registry|gc|logs|doctor|migrate>` | 调度适配器 |
 | `job` | `dia job migrate --from <旧 job 根> [--to DIR] [--dry-run]` | 逐条重建到当前根，校验后清旧（处理双根） |
 | `price` | `dia price list|--json` |  |
 | `postinstall` | `dia postinstall [--quiet]` | 装配内置能力（npm 拦截脚本 / ignore-scripts 时的兜底；幂等） |
@@ -170,11 +172,15 @@ rm -rf ~/.dia
 
 Agent 入口：[`llms.txt`](https://github.com/minonl/dia/blob/main/llms.txt)（全量 `llms-full.txt` 本地生成，**不入库**：`bun run docs:gen`）
 
+命令入口：装完跑 `dia guide`（场景 → 命令 → 何时用）/ `dia capabilities --json`（全量能力表）；
+主题源在 [`docs/guide/`](https://github.com/minonl/dia/blob/main/docs/guide/index.md)，设计说明见 [agent 使用入口](https://github.com/minonl/dia/blob/main/docs/agent-guidance.md)。
+
 ## 现状
 
 | 文档 | 一句话 |
 |---|---|
 | [ACP 集成与降级设计（2026-10）](acp-integration.md) | 问题：通过 ACP 是否更好？fallback 怎么做？配置失败如何降级、体验如何？ |
+| [agent 使用入口：`dia guide` + `dia capabilities`](agent-guidance.md) | 日期 2026-12-04 ｜ 状态：实现 ｜ 触发：实测中，一个 agent 为了搞清「跨会话消息为什么全是 mailbox-only」， |
 | [架构：框架 / 场景入口 / kit](architecture.md) | 本文回答一个问题：什么该留在 dabo-agent，什么该抽到独立框架。 |
 | [内置能力的分层：dia-msg 不该让用户「装」](builtin-kit-design.md) | 日期：2026-11-09 ｜ 状态：实现中（P0 已合，P1 本文档） ｜ 触发：用户质疑「dia 是命令入口，为什么内置的还要单独装？dia-msg 都算内置」 |
 | [缓存治理（`~/.dia/cache`）](cache.md) | 2026-11-18 定口径。回答三件事：cache 里是什么、什么时候可以删、什么不能靠 cache 留。 |

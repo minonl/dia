@@ -34,6 +34,8 @@
  *  ⚠️ 「存在性开关 + 可选值」的 flag **刻意不收**（见 EXCLUDED_OPTIONAL_VALUE 的说明）。
  *  ⚠️ 即使收进来，`--flag --help` 也只有 HELP_AS_VALUE_FLAGS 里的自由文本字段会吃掉 --help；
  *     其余一律按「请求帮助」处理 —— 否则 `dia cache gc --apply --id --help` 会真删数据。 */
+import { MSG_HELP } from "./msg-help.ts";
+
 export const VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--acp-cmd",
   "--addr",
@@ -221,6 +223,8 @@ export const HELP_TEXTS: Record<string, string> = {
     `dia (嗲) — agent framework
 
 usage:
+  dia guide [<topic>] [--json]            # 装完先跑这个：场景 → 命令 → 何时用；--json 机器可读
+  dia capabilities [--json]               # 全量能力表（command/usage/when/effect/docs），一次 dump 够规划
   dia kb index [--root DIR] [--db PATH] [--json]
   dia kb search <query> [--root DIR] [--db PATH] [--limit N] [--json]
   dia kb query <query> [--root DIR] [--db PATH] [--limit N] [--json] [--full] [--bytes] [--auto-index]
@@ -266,7 +270,7 @@ usage:
   dia service list [--json] | show <id> [--json] | verify <id|--dir DIR> [--json]
   dia service health <id> [--from-wrapper --exit N --gen G] [--json]   # 0 ok/30 degraded/1 fail/31 判据不可用/2 用法
   dia service remove <id> [--json]
-  dia wt create|form|list|status|check|route|scope|clean|prune-merged …
+  dia wt create|form|list|status|check|route|scope|clean|adopt|prune-merged …
   dia cmd <name> [args…]              # 只查 persona 声明的命令（可绕开同名内置）
   dia <persona-cmd> [args…]           # 一级委派（内置优先）
   dia collab status|enable|disable [--persona ID]   # dia-msg 开关；enable 校正 300s 观察器定时并刷新 board，disable 一并卸载
@@ -276,7 +280,7 @@ usage:
   dia in [--unread] [--all] [--class P0,P1] [--sort priority|arrival] [--expose] [--json]   # 会话收件箱（正文内联）
   dia out --to <session_id> --subject S (--body B|--body-file F) [--kind K] [--touch p1,p2] [--reply-to ID]
   dia ack <id> | dia reply <id> --body B | dia close <id> --reason R | dia show <id>
-  dia msg send <ses_id> --subject S (--body B|--body-file F) | inbox | show <id> | ack <id> | reply <id> --body B | close <id> --reason R
+  dia msg send <ses_id> --subject S (--body B|--body-file F) [--kind K] [--requires-reply] [--wake|--no-wake] | inbox | show <id> | status <id> | ack <id> | reply <id> --body B | close <id> --reason R
   dia msg deliver <ses_id> <id> [--transport file|tmux|acp] [--wait]   # 显式重投（默认异步；日志在 collab/deliver/）
   dia msg trace <id> | stats [--since 7d] | seen <id…> | upkeep | retry | escalate --due | dsh [install|check]
   dia msg migrate [--dry-run|--apply]   # 旧 ~/.dia/msg 一次性导入 v2（默认只报告）
@@ -297,31 +301,31 @@ usage:
   dia team run <id> --mock | --acp|--dsh --workspace DIR
   dia team gate|accept|reject|next
   dia team accept <id> [--note ...] [--pr N [--repo R] [--merge]]   # --pr：先验 CI，绿才接受/合并
-  dia job <list|status|install|...>   # 调度适配器
+  dia job <list|status|install|uninstall|adopt|bootstrap|registry|gc|logs|doctor|migrate>   # 调度适配器
   dia job migrate --from <旧 job 根> [--to DIR] [--dry-run]   # 逐条重建到当前根，校验后清旧（处理双根）
   dia price list|--json
   dia postinstall [--quiet]             # 装配内置能力（npm 拦截脚本 / ignore-scripts 时的兜底；幂等）
   dia migrate data [--from DIR] [--dry-run]   # 旧数据根 → 数据根（只搬数据子目录，合并同名目录）
   dia version
   dia update [--check]                  # 查/装 npm 最新版`,
-  "msg":
-    `dia msg —— 跨会话消息（单一存储：~/.dia/collab/，收件人一律是会话 id）
-
-  dia msg send <ses_id> --subject S (--body B|--body-file F) [--kind K] [--requires-reply] [--to ses_id]
-  dia msg inbox [--unread] [--all] [--expose] [--json]
-  dia msg show <id> [--json]
-  dia msg ack <id> | dia msg reply <id> --body B | dia msg close <id> --reason R
-  dia msg deliver <ses_id> <id> [--transport file|tmux|acp] [--wait]     # 显式重投（默认异步）
-  dia msg trace <id> [--json] | dia msg stats [--since 7d] | dia msg seen <id…>
-  dia msg migrate [--dry-run|--apply]   # 旧 ~/.dia/msg → ~/.dia/collab/inbox（默认只报告）
-  dia msg analyze-storage [--json]      # 只读体检：v1 残留 / v2 现状 / 事件流健康度
-  dia msg burn [--closed] [--dry-run|--apply]   # 正文即焚：终态消息的 body 批量清掉（日常由 upkeep 自动清；这里手动兜底，默认 dry-run）
-  dia msg upkeep | dia msg retry | dia msg escalate --due | dia msg dsh [install|check]
-
-  （v1 的 <agent> 名投递已下线：needs-info / stuck / thread / agents / delivered 见 --help 里的替代命令）`,
+  "msg": MSG_HELP,
   "kb":
     `用法: dia kb index|search|query|review|path|lint|get [--root DIR] [--db PATH] [--json]
       dia --persona ID kb <cmd>   # persona 作用域（知识根/数据根/域命令委派）`,
+  "guide":
+    `用法: dia guide [<topic>] [--json]
+
+  dia guide                      # 一屏索引：主题 → 首条命令 → 何时用
+  dia guide msg|wt|wb|kb|persona|job
+                                 # 该主题全文（Markdown 原样；内容随 dist 分发，离线可用）
+  dia guide --json               # {schema, version, topics[], actions[]}（actions 与 capabilities 同表）
+
+  改内容：docs/guide/*.md（front-matter: title/when/commands）；\`bun run guide:gen\` 重新生成。`,
+  "capabilities":
+    `用法: dia capabilities [--json]
+
+  打印全部动作：command / usage / when / effect(read|write|external) / docs(guide 主题#小节) / aliases。
+  effect=write 会改本地状态，external 会起进程/联网/改宿主 —— 规划前先看 effect。`,
   "ingest":
     `用法: dia ingest sessions [--source dsh|opencode|all] [--domain dabo|yan] [--since ISO] [--limit N] [--json]
       dia ingest git --repo DIR [--since DATE] [--limit N] [--json]`,

@@ -69,7 +69,11 @@ function categoryOf(rel) {
 
 function build() {
   const files = walk(DOCS).filter((f) => {
-    const rel = relative(DOCS, f);
+    const rel = relative(DOCS, f).split("\\").join("/");
+    // docs/guide/ 是 `dia guide` 的主题源（front-matter + 场景化口吻，由 CLI 消费）。
+    // 不进人读菜单：它的摘要口径与设计文档不同，混进来只会让两边都失真；
+    // 入口由 `dia guide` / `dia capabilities --json` 提供，见 docs/agent-guidance.md。
+    if (rel.startsWith("guide/")) return false;
     return !SKIP.has(rel) && !rel.split("/").some((x) => x.startsWith("."));
   });
   const entries = files.map((f) => ({ rel: relative(DOCS, f), ...extract(f), file: f }));
@@ -89,6 +93,8 @@ function build() {
   md += `${b.install}\n\n${b.quickstart}\n\n${b.update}\n\n${b.uninstall}\n\n${b.commands}\n\n`;
   md += `## 文档菜单\n\n`;
   md += `Agent 入口：[\`llms.txt\`](${repoBase}/llms.txt)（全量 \`llms-full.txt\` 本地生成，**不入库**：\`bun run docs:gen\`）\n\n`;
+  md += `命令入口：装完跑 \`dia guide\`（场景 → 命令 → 何时用）/ \`dia capabilities --json\`（全量能力表）；\n`;
+  md += `主题源在 [\`docs/guide/\`](${repoBase}/docs/guide/index.md)，设计说明见 [agent 使用入口](${repoBase}/docs/agent-guidance.md)。\n\n`;
   for (const c of order) {
     md += `## ${c}\n\n| 文档 | 一句话 |\n|---|---|\n`;
     for (const e of groups.get(c).sort((a, b) => a.rel.localeCompare(b.rel))) {
@@ -101,6 +107,9 @@ function build() {
   const base = `https://github.com/${REPO}/blob/${BRANCH}/docs/`;
   let llms = `# dia\n\n> dia（嗲）：superagent / agent-team 的生成与维护工具；控制面是确定性 CLI，agent 面在独立 persona（dia-evoler）。\n\n`;
   llms += `## 说明\n\n- 文档单一来源：仓库 \`docs/**.md\`；本文件由 \`scripts/docs-index.mjs\` 生成。\n`;
+  llms += `- 要**跑命令**而不是读背景时：先 \`dia guide\`（场景索引）/ \`dia guide <topic>\`（主题全文），\n`;
+  llms += `  机器规划用 \`dia capabilities --json\`（command/usage/when/effect）。设计说明：docs/agent-guidance.md。\n`;
+  llms += `- 命令主题源：\`docs/guide/*.md\`（不进下方文档菜单）。\n`;
   llms += `- 全量内容（无摘要）：本地运行 \`bun run docs:index\` 生成 \`llms-full.txt\`（**不入库**，避免生成物重复与泄漏面）\n\n## Docs\n\n`;
   for (const c of order) {
     llms += `### ${c}\n\n`;

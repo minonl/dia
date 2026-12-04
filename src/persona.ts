@@ -10,6 +10,7 @@ import * as active from "./active.ts";
 import { parseJsonc, setTopLevelKey } from "./jsonc.ts";
 import * as paths from "./paths.ts";
 import * as access from "./persona-access.ts";
+import { withDiaIndex } from "./dia-index.ts";
 
 // 目录惰性解析（测试与多 persona 场景 env 会变）
 const dataDir = () => paths.diaHome();
@@ -305,9 +306,11 @@ export function install(from: string, opts: { ref?: string; host?: string; home?
     const srcReal = realpathSync(src.dir);
     const entryReal = realpathSync(entryAbs);
     if (!entryReal.startsWith(srcReal + sep)) throw new Error("E_MANIFEST: entry escapes persona dir");
-    // 期望字节：声明了 access 时是「源 + 合成规则」，否则就是源字节（零回归）
+    // 期望字节：源（声明了 access 时是「源 + 合成规则」）+「dia 能力索引」块。
+    // 索引块让装完的 agent 自己就能找到 `dia guide`（见 src/dia-index.ts），是渲染契约的一部分，
+    // 所以 --check / verify / install 三处用同一个 withDiaIndex()，不各写一套。
     composed = composeEntry(m, acc.state, entryAbs);
-    const expectedEntry = composed ? Buffer.from(composed.text) : readFileSync(entryAbs);
+    const expectedEntry = Buffer.from(withDiaIndex(composed ? composed.text : readFileSync(entryAbs, "utf8")));
     const dest = join(opencodeAgents(), `${m.id}.md`);
     opencodeDest = dest;
     if (existsSync(dest) && !readFileSync(dest).equals(expectedEntry)) {
@@ -437,9 +440,8 @@ export function install(from: string, opts: { ref?: string; host?: string; home?
       }
       const entryAbs2 = resolve(target, entry!);
       if (!entryAbs2.startsWith(resolve(target) + sep)) throw new Error("E_MANIFEST: entry escapes persona dir");
-      // 声明了 access → 写合成后的字节；否则按原字节复制（零回归）
-      if (composed) writeFileSync(dest, composed.text);
-      else cpSync(entryAbs2, dest);
+      // 声明了 access → 源 + 合成规则；否则就是源字节。两种情况都追加能力索引块。
+      writeFileSync(dest, withDiaIndex(composed ? composed.text : readFileSync(entryAbs2, "utf8")));
       rendered.push(dest);
     }
 
@@ -945,7 +947,7 @@ export function verify(id: string, version?: string): VerifyResult {
         const dest = join(opencodeAgents(), `${id}.md`);
         if (entry && lock.renderedHashes?.[dest]) {
           const want = composeEntry(m, st, resolve(dir, entry), recordedHome);
-          if (want && shaStr(want.text) !== lock.renderedHashes[dest]) {
+          if (want && shaStr(withDiaIndex(want.text)) !== lock.renderedHashes[dest]) {
             issues.push(`access 合成与 lock 记录不一致（重跑 dia persona render ${id}）`);
           }
         }
@@ -1228,7 +1230,7 @@ export function render(id: string, opts: { host?: string; home?: string; check?:
       report.missing = access.countMissingRules(destNow, composed.text, effHome);
       report.skipped = composed.skipped;
     }
-    const wantHash = composed ? shaStr(composed.text) : shaFile(agentSrc);
+    const wantHash = shaStr(withDiaIndex(composed ? composed.text : readFileSync(agentSrc, "utf8")));
     if (!existsSync(agentDest)) drift.push({ path: agentDest, action: "missing" });
     else if (shaFile(agentDest) !== wantHash) drift.push({ path: agentDest, action: "changed" });
   }
@@ -1287,8 +1289,7 @@ export function render(id: string, opts: { host?: string; home?: string; check?:
   }
   if (agentDest && agentSrc) {
     mkdirSync(dirname(agentDest), { recursive: true });
-    if (composed) writeFileSync(agentDest, composed.text);
-    else cpSync(agentSrc, agentDest);
+    writeFileSync(agentDest, withDiaIndex(composed ? composed.text : readFileSync(agentSrc, "utf8")));
   }
   if (codexDest && codexSrc) { mkdirSync(dirname(codexDest), { recursive: true }); cpSync(codexSrc, codexDest); }
   // 旧 HOME 的 agent md / codex AGENTS.md：本次已不再产出 → **先备份再删**（lock 里记为 renderedRetired）
@@ -1366,6 +1367,49 @@ export interface RenderDriftReport {
   drift: RenderDrift[];
   /** 比对范围被裁剪的原因（无 lock / lock 损坏）：doctor 据此降级为 skip，而不是报错。 */
   skipped?: string;
+}
+
+export interface RenderMigration {
+  id: string;
+  version: string;
+  /** ok=本来就一致（没写盘）｜rendered=已重渲染｜would-render=dryRun 下发现漂移｜error=失败（只告警） */
+  action: "ok" | "rendered" | "would-render" | "error";
+  /** 写盘前发现的漂移条数 */
+  drift: number;
+  /** 实际写回的产物条数 */
+  applied?: number;
+  error?: string;
+}
+
+/**
+ * 升级迁移：把**已生效**的 persona 重渲染一次，让渲染期望的变化自动收敛。
+ *
+ * 为什么需要：dia 升级可能改变「期望字节」（如 agent md 末尾追加 dia 能力索引块）。不做迁移的话，
+ * 用户升级后第一次 `dia persona render <id> --check` / `dia persona verify <id>` 直接是红的 ——
+ * 而 `--check` 的严格性必须保留（不能为了兼容把漂移检测放水）。
+ *
+ * 语义：
+ *   · 只处理 `active.effective(id)` 能解析出「生效版本」的 persona（与 `--check` 同一口径）；
+ *   · 先 `render --check`：无漂移 → 不写盘（action=ok）；
+ *   · 有漂移 → 真渲染一次（写前照例备份到 `<data>/backups/render-<ts>/`）；
+ *   · **任何失败都不抛出**：单条记 error，由调用方决定只告警（postinstall 绝不能失败）。
+ */
+export function migrateRendered(opts: { dryRun?: boolean } = {}): RenderMigration[] {
+  const rows: RenderMigration[] = [];
+  for (const p of list()) {
+    const eff = active.effective(p.id);
+    if (!eff) continue;
+    try {
+      const chk = render(p.id, { version: eff.version, check: true });
+      if (!chk.drift.length) { rows.push({ id: p.id, version: eff.version, action: "ok", drift: 0 }); continue; }
+      if (opts.dryRun) { rows.push({ id: p.id, version: eff.version, action: "would-render", drift: chk.drift.length }); continue; }
+      const res = render(p.id, { version: eff.version });
+      rows.push({ id: p.id, version: eff.version, action: "rendered", drift: chk.drift.length, applied: res.drift.length });
+    } catch (e: any) {
+      rows.push({ id: p.id, version: eff.version, action: "error", drift: 0, error: String(e?.message || e).split("\n")[0] });
+    }
+  }
+  return rows;
 }
 
 /**

@@ -4,7 +4,53 @@
 
 ## Unreleased
 
-（暂无）
+### fix(guide): 升级迁移（`postinstall`/`update` 重渲染）+ msg 唤醒说明 + `--help` 同源 + 二级命令自检
+
+验证位对 PR #289 的阻塞项修复（agent md 注入索引块后，存量安装一升级 `--check`/`verify` 就红）：
+
+- **升级迁移（选了 A：保持 `--check` 严格）**：`src/persona.ts` 新增 `migrateRendered()`
+  —— 对 `active.effective(id)` 能解析的 persona 先 `render --check`，有漂移才真渲染（写前照例备份），
+  `ok` 时不写盘，单条失败只记 error 不抛出。
+  - `dia postinstall` 末尾执行（npm 全局装完自动跑；失败只告警、退出码恒 0）；
+  - `dia update` 在 npm 安装成功后**显式调用新装 CLI 的 `postinstall`**
+    （当前进程还是旧代码，用旧代码重渲染等于没迁移；npm 12 默认拦安装脚本，这里补跑）。
+  - 本机实测：`dia persona render dabo --check` 迁移前 `drift 1 changed` exit=1 → 迁移后 `ok（无 drift）` exit=0；
+    `dia persona verify dabo` `MISMATCH` → `ok`；连跑两次渲染 sha256 不变（幂等）。yan / dia-evoler 同样收敛。
+  - 测试：`tests/persona-migration.test.ts`（旧产物→先断言 check 红→postinstall→check 绿 + verify ok +
+    字节稳定 + 无漂移时不打印 + lock 损坏只告警仍退出 0）。
+- **guide msg 补「什么时候会唤醒对方」**：kind→唤醒策略（question/handoff 立即唤醒、notify/reply 只入队、
+  `--requires-reply` 隐含唤醒但不改 kind、`--wake/--no-wake` 显式覆盖）、忙时排队与 `E_API_BUSY` 退避、
+  `dia msg status`/`trace` 与 `notified=(woken|queued)` 读法、通道顺序与 mailbox-only 的结论（急事用 question/handoff）。
+- **`dia msg --help` 与 `dia msg` 同源**：新增 `packages/cli/src/msg-help.ts`（`MSG_HELP` 单一定义），
+  `msgCli` 与 `HELP_TEXTS["msg"]` 都引用它 —— 修掉 `--help` 比无参输出少 `msg status`/`--wake`/`opencode-api` 的陈旧；
+  测试直接比对两侧输出逐字节相同。同时把 `dia --help` 里 `msg`/`wt`/`job` 的用法行补全（status/wake/adopt/logs）。
+- **命令自检下沉到二级子命令**：`tests/guide.test.ts` 现在要求「一级+二级 token 出现在同一行用法」，
+  并补反向用例（`msg bogus-sub` / `persona bogus-sub` 必须失败）—— 该检查当场抓出 `msg status`、
+  `wt adopt`、`job list/logs` 三处 `dia --help` 陈旧行并已修。
+
+### feat(guide): agent 使用入口 —— `dia guide` + `dia capabilities`（装完就能自己查）
+
+
+问题：装完 dia 后，agent 想知道「跨会话消息 / worktree 纪律怎么用」时，只能 grep `dist/cli.js`
+或读 `src/*.ts`（实测发生过）。dia 有 45+ 篇 docs，但没有「任意 cwd、一条命令、一屏」的选择器。
+
+- **L1 `dia guide [<topic>] [--json]`**：内容源 `docs/guide/*.md`（index/msg/wt/wb/kb/persona/job，
+  front-matter `title`/`when`/`commands`）。`dia guide` 打印 ≤60 行场景索引；`dia guide msg` 打印主题全文；
+  `dia guide --json` 给 `{schema, version, topics, actions}`。内容**打进 bundle**（`packages/cli/src/guide.gen.ts`），
+  离线可用、不读运行时仓库路径。
+- **L2 `dia capabilities [--json]`**：单一元数据表 `packages/cli/src/capabilities.ts`（47 条），字段
+  `command/usage/when/effect(read|write|external)/docs/aliases`；`dia guide` 的 `actions` 复用同一张表（不做第二份数据）。
+- **安装即发现**：`dia persona add|render` 在 opencode agent md 末尾注入固定 12 行「dia 能力索引」
+  （`src/dia-index.ts`：场景 → `dia guide <topic>`、`dia capabilities --json`）。注入是渲染契约的一部分
+  （install/render/verify 同一 `withDiaIndex()`），幂等、CRLF 跟随、正文逐字节不动；存量安装升级后一次
+  `dia persona render <id>` 即收敛。
+- **防漂移**：`bun run guide:gen` 生成、`bun run guide:check` 校验（已并入 `docs:check`）。
+  `tests/guide.test.ts` 额外自检：每个 command 真在 `dia --help` 里出现、每个 `docs` 小节号真实存在、
+  顶层常用命令覆盖清单不缺项。
+- docs：`docs/agent-guidance.md`（问题 → 为什么是入口不是规则 → L1/L2 结构 → 防漂移 → 与 llms.txt/SKILL.md 的关系，含 Mermaid）；
+  `docs/guide/` 不进人读文档菜单（入口由 CLI 提供），`llms.txt`/`docs/index.md` 加了指针。
+- 兼容性说明：agent md 产物因此多一段固定块；`tests/persona*` 里「产物字节 == 源字节」的断言改为
+  「去掉索引块后逐字节相等」（正文不变这一契约仍被钉住）。
 
 ## 0.3.3 — 2026-12-04
 

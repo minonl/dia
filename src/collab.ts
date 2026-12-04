@@ -677,10 +677,9 @@ export function deliverApi(
     trace.fact({ event: "inject.failed", msg_id: id, thread_id: hit.msg.thread_id, transport: "opencode-api", attempt: (hit.msg.attempts || 0) + 1, error_code: code });
     return { id, session: sid, ok: false, channel: "mailbox-only", reason: code };
   }
-  // 手动重投 = 明确要求再推一次：清掉幂等短路标记，但不动 injected_at（送达事实不回滚）
+  // 手动重投 = 明确要求再推一次；去重只认 injected_at（送达事实不回滚），api_queued_at 仅可观测、不参与短路
   const wake = opts.wake ?? !!hit.msg.wake;
   const m = { ...hit.msg, ...(wake ? { wake: true } : {}) } as MessageV2;
-  delete (m as any).api_queued_at;
   const out = tryOpencodeApi(m, rec);
   return { id, session: sid, ok: out.notify?.channel === "opencode-api", channel: out.notify?.channel || "mailbox-only", reason: out.notify?.reason };
 }

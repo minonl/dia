@@ -8,7 +8,7 @@
 //   1) 正向：host=opencode + acp_cmd → send 立即返回 notified=acp(queued)，后台 inject.verified(transport=acp)
 //   2) 反向：sessionId 不匹配 → inject.failed(E_ACP_NO_SESSION)，消息仍 pending
 //   3) 护栏：load 在 A 进程、prompt 在 B 进程必须失败（防将来把 load/prompt 拆开）
-//   4) 静默消除：无 tmux 无 acp_cmd → inject.failed(E_NO_CHANNEL)
+//   4) 静默消除：无 tmux 无 acp_cmd → inject.failed（opencode-api 够格的会话报 E_API_OFF；不够格的 host 报 E_NO_CHANNEL）
 import { describe, expect, test, beforeEach } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

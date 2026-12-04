@@ -243,10 +243,15 @@ describe("tmux 失败后能否轮到 opencode-api", () => {
     expect(r.stdout).toContain("notified=opencode-api(queued)");
     expect(r.stdout).not.toContain("mailbox-only");
     const ev = readFileSync(join(root, "collab", "events", new Date().toISOString().slice(0, 7) + ".jsonl"), "utf8");
-    expect(ev).toContain('"transport":"tmux"');
+    // 顺序钉死：tmux 尝试 → tmux 注入失败 → opencode-api 成功（只 toContain 钉不住先后）
+    const iTmux = ev.indexOf('"transport":"tmux"');
+    const iFailed = ev.indexOf('"event":"inject.failed"');
+    const iVerified = ev.indexOf('"event":"inject.verified"');
+    expect(iTmux).toBeGreaterThanOrEqual(0);
+    expect(iFailed).toBeGreaterThan(iTmux);
+    expect(iVerified).toBeGreaterThan(iFailed);
     expect(ev).toContain("E_INJECT_UNVERIFIED");
     expect(ev).toContain('"transport":"opencode-api"');
-    expect(ev).toContain("inject.verified");
   }, 20000);
 
   test("tmux 正常 → 仍走 tmux（优先级未破坏，且不碰 api）", () => {

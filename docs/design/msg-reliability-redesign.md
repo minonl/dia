@@ -88,10 +88,16 @@ pending → injected → exposed → acked → replied → closed
 | 落盘 | rename 成功 + `thread#seq` 唯一 | 2s | 报错给发送方（幂等键可安全重试） |
 | tmux 注入 | capture-pane 命中 `id + attempt_nonce`，且 pane/cwd/pid 匹配 | 5s | `E_BUSY` → 退避重排（60s 起 ×2，封顶 600s，≤3 次）；未验证 → `uncertain` |
 | ACP 回合 | prompt 返回 **且** 对端有 ack/reply | 180s | 降级 mailbox-only + escalate |
+| opencode-api 投递（2026-12 新增） | `opencode api` exit 0 **且** stdout 含 `"type":"user"` | 8s（`DIA_MSG_API_TIMEOUT_MS`） | `E_API_*` → mailbox-only（409 记 `next_retry_at`，由 upkeep 退避重试 ≤3 次） |
 
 **ACP 通道现状（2026-11-18）**：`dia msg send` 命中 `host=opencode` 且会话记录有 `acp_cmd` 时，异步 spawn
 `dia msg notify-acp <session> <id>`，内部 `initialize → session/load → session/prompt` 走**同一** `opencode acp` 连接，
 成功写 `inject.verified(transport=acp)`、失败写 `inject.failed(transport=acp)`。**当前仅 opencode v2 `session/load` 通道；dsh/其他 ACP 实现未测**。
+
+**opencode-api 通道（2026-12）**：通道顺序补成 `tmux → ACP → webhook → opencode-api → mailbox-only`。
+新通道走 `opencode api POST /api/session/<sid>/prompt`，默认 `resume:false`（只入队、不唤醒、token 不涨），
+`--wake` 才唤醒；推送文本只含指针（`id` / `subject` 截断 / `dia msg show` 指引），永不下发正文。
+开关 `DIA_MSG_OPENCODE_API=auto|off|force`，`off` 即急停。详见 `docs/msg-subsystem-2026-11.md` §2 第 4 通道。
 
 本轮**不做**：不支持 dsh 的 ACP 通道（`host!==opencode` 一律 mailbox-only，即便登记了 `acp_cmd`）、
 不做通用 ACP 能力探测（`acp_cmd` 只来自 `DIA_ACP_CMD`，不探进程不猜）、不装 tmux、不改 webhook。

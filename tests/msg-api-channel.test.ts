@@ -134,6 +134,29 @@ describe("opencode-api 通道", () => {
     expect(lines()[0]).toContain('"resume":true');
   });
 
+  test("deliver --transport opencode-api：手动重投，沿用消息上的 wake", () => {
+    const first = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s", "--wake"],
+      { FAKE_API_SCENARIO: "409" });
+    const id = first.stdout.split("\t")[0];
+    expect(first.stdout).toContain("E_API_BUSY");
+    const again = run(["msg", "deliver", "ses_b", id, "--transport", "opencode-api", "--wait"]);
+    expect(again.status).toBe(0);
+    expect(again.stdout).toContain("opencode-api");
+    expect(lines().at(-1)).toContain('"resume":true');
+    expect(inboxMsg(id).api_delivery.resume).toBe(true);
+    expect(inboxMsg(id).api_queued_at).toBeTruthy();
+  });
+
+  test("deliver --transport opencode-api：通道不可用 → exit 1 + E_API_*", () => {
+    const first = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s"],
+      { FAKE_API_SCENARIO: "409" });
+    const id = first.stdout.split("\t")[0];
+    const r = run(["msg", "deliver", "ses_b", id, "--transport", "opencode-api", "--wait"],
+      { DIA_MSG_OPENCODE_API: "off" });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("E_API_OFF");
+  });
+
   test("幂等：已注入成功的消息不会被 upkeep/retry 重复推送", () => {
     const r = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s"]);
     expect(r.stdout).toContain("notified=opencode-api");

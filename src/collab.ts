@@ -664,6 +664,30 @@ function tryOpencodeApi(msg: MessageV2, rec: SessionRecord): MessageV2 {
   return msg;
 }
 
+/** CLI `dia msg deliver --transport opencode-api`：手动重投一次，返回结果供 exit code 用。 */
+export function deliverApi(
+  sessionId: string,
+  id: string,
+  opts: { wake?: boolean } = {},
+): { id: string; session: string; ok: boolean; channel: string; reason?: string } {
+  const sid = normalizeSessionId(sessionId);
+  const hit = findIn(sid, id);
+  if (!hit) throw new Error(`E_NOT_FOUND: ${id}`);
+  const rec = readSession(sid);
+  const el = apiEligible(rec, apiChannelMode());
+  if (!el.ok || !rec) {
+    const code: ApiFailureCode = el.reason || "E_NO_CHANNEL";
+    trace.fact({ event: "inject.failed", msg_id: id, thread_id: hit.msg.thread_id, transport: "opencode-api", attempt: (hit.msg.attempts || 0) + 1, error_code: code });
+    return { id, session: sid, ok: false, channel: "mailbox-only", reason: code };
+  }
+  // 手动重投 = 明确要求再推一次：清掉幂等短路标记，但不动 injected_at（送达事实不回滚）
+  const wake = opts.wake ?? !!hit.msg.wake;
+  const m = { ...hit.msg, ...(wake ? { wake: true } : {}) } as MessageV2;
+  delete (m as any).api_queued_at;
+  const out = tryOpencodeApi(m, rec);
+  return { id, session: sid, ok: out.notify?.channel === "opencode-api", channel: out.notify?.channel || "mailbox-only", reason: out.notify?.reason };
+}
+
 export function inbox(sessionId: string, opts: InboxOptions = {}): MessageV2[] {
   const id = normalizeSessionId(sessionId);
   let rows = readAll(id).map((x) => x.msg);

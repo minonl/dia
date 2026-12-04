@@ -796,7 +796,7 @@ async function msgCli(argv: string[]): Promise<number> {
   dia msg inbox [--unread] [--all] [--expose] [--json]
   dia msg show <id> [--json]
   dia msg ack <id> | dia msg reply <id> --body B | dia msg close <id> --reason R
-  dia msg deliver <ses_id> <id> [--transport file|tmux|acp] [--wait]     # 显式重投（默认异步）
+  dia msg deliver <ses_id> <id> [--transport file|tmux|acp|opencode-api] [--wait]   # 显式重投（默认异步）
   dia msg trace <id> [--json] | dia msg stats [--since 7d] | dia msg seen <id…>
   dia msg migrate [--dry-run|--apply]   # 旧 ~/.dia/msg → ~/.dia/collab/inbox（默认只报告）
   dia msg analyze-storage [--json]      # 只读体检：v1 残留 / v2 现状 / 事件流健康度
@@ -1023,12 +1023,12 @@ async function msgCli(argv: string[]): Promise<number> {
       const to = normalizeTo(flag(args, "--to") ?? (posArgs.length > 1 ? posArgs[0] : undefined));
       const id = posArgs.length > 1 && !has(args, "--to") ? posArgs[1] : posArgs[0];
       if (!to) return toFormatError(flag(args, "--to") ?? posArgs[0], "dia msg deliver");
-      if (!id) { err("usage: dia msg deliver <ses_id> <id> [--transport file|tmux|acp] [--wait] [--force]"); return 2; }
+      if (!id) { err("usage: dia msg deliver <ses_id> <id> [--transport file|tmux|acp|opencode-api] [--wait] [--force] [--wake]"); return 2; }
       const transport = flag(args, "--transport") || "file";
-      if (!["file", "tmux", "acp"].includes(transport)) { err(`E_USAGE: --transport 必须是 file|tmux|acp`); return 2; }
+      if (!["file", "tmux", "acp", "opencode-api"].includes(transport)) { err(`E_USAGE: --transport 必须是 file|tmux|acp|opencode-api`); return 2; }
       // 子进程参数：只保留与「投递这一条」有关的 flag（--wait 由子进程自己加）
       const extra: string[] = [];
-      for (const a of ["--force", "--timeout"]) if (has(args, a)) extra.push(a, flag(args, a)!);
+      for (const a of ["--force", "--timeout", "--wake"]) if (has(args, a)) extra.push(a, flag(args, a) ?? "");
       const rest = [to, id, ...extra, "--transport", transport];
       if (!has(args, "--wait")) {
         const child = spawnDetachedDelivery(rest);
@@ -1043,6 +1043,13 @@ async function msgCli(argv: string[]): Promise<number> {
       } else if (transport === "tmux") {
         r = tmux.deliver(to, id, { force: has(args, "--force") });
         if (!asJson) out(`delivered ${r.id} → ${r.agent} (${r.pane})`);
+      } else if (transport === "opencode-api") {
+        // api 通道投递即「入队」：下面不再 waitTerminal（默认 resume:false，目标会话可能根本不跑）
+        r = collab.deliverApi(to, id, { wake: has(args, "--wake") });
+        if (!r.ok) { if (asJson) out(JSON.stringify(r)); err(`E_API_DELIVER: ${r.reason || "unknown"}`); return 1; }
+        if (!asJson) out(`delivered ${r.id} → ${r.session} (opencode-api, ${r.reason || "ok"})`);
+        out(asJson ? JSON.stringify({ ...r, state: collab.get(to, id).state }) : `state=${collab.get(to, id).state}`);
+        return 0;
       } else {
         // file：只记事实（落盘即送达；不注入终端）
         r = collab.markDelivered(to, id);

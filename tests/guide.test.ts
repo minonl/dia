@@ -14,6 +14,21 @@ const run = (args: string[]) => spawnSync("bun", [CLI, ...args], { encoding: "ut
 
 const EFFECTS = new Set(["read", "write", "external"]);
 
+/** 命令存在性判定：一级 + **二级子命令**都要在同一行用法里出现。
+ *  - 占位符（`<x>` / `|` / `[…]`）不参与判定（它们不是命令名）；
+ *  - 只认「`dia <top>` 打头的用法行」，且要求剩余 token 都在**同一行**（避免跨行拼凑出假阳性）。
+ *  返回缺失的 token 列表；空数组 = 存在。 */
+function missingTokens(help: string, command: string): string[] {
+  const [top, ...rest] = command.trim().split(/\s+/);
+  const esc = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const want = rest.filter((t) => !/[<>|[\]]/.test(t) && !t.startsWith("<"));
+  const lines = help.split("\n").filter((l) => new RegExp(`(^|\\s)dia ${esc(top)}(\\s|$)`).test(l));
+  if (!lines.length) return [top];
+  if (!want.length) return [];
+  const ok = lines.some((l) => want.every((t) => new RegExp(`(^|[\\s|<\\[])${esc(t)}($|[\\s|>\\]])`).test(l)));
+  return ok ? [] : want;
+}
+
 describe("dia guide（L1）", () => {
   test("无参数：一屏索引 ≤60 行，列出全部主题 + 两个出口", () => {
     const r = run(["guide"]);
@@ -102,6 +117,19 @@ describe("dia capabilities（L2）", () => {
   });
 });
 
+describe("入口链最后一站：dia <cmd> --help 必须与无参帮助同源", () => {
+  test("dia msg --help == dia msg（且都含 msg status / --wake / opencode-api）", () => {
+    const viaGate = run(["msg", "--help"]);
+    const viaCli = run(["msg"]);
+    expect(viaGate.status).toBe(0);
+    expect(viaCli.status).toBe(0);
+    expect(viaGate.stdout).toBe(viaCli.stdout);
+    for (const needle of ["msg status", "--wake", "opencode-api", "dia guide msg"]) {
+      expect(viaGate.stdout).toContain(needle);
+    }
+  });
+});
+
 describe("自检：表与真实分派一致（防「写了个不存在的命令」）", () => {
   const help = (() => {
     const r = run(["--help"]);
@@ -109,18 +137,24 @@ describe("自检：表与真实分派一致（防「写了个不存在的命令�
     return r.stdout;
   })();
 
-  test("每个 action 的一级命令都出现在 dia --help 的用法块里", () => {
+  test("每个 action 的**一级 + 二级命令**都出现在 dia --help 的用法块里", () => {
     for (const a of ACTIONS) {
-      const top = a.command.split(" ")[0];
-      const re = new RegExp(`(^|\\s)dia ${top.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\s|$)`);
-      if (!re.test(help)) throw new Error(`dia --help 里找不到 \`dia ${top}\`（来自 action ${a.command}）`);
-      expect(re.test(help)).toBe(true);
+      const missing = missingTokens(help, a.command);
+      if (missing.length) throw new Error(`dia --help 的用法块里找不到 \`dia ${a.command}\` 的 ${missing.join("/")}`);
+      expect(missingTokens(help, a.command)).toEqual([]);
       for (const alias of a.aliases ?? []) {
-        const at = alias.split(" ")[0];
-        const are = new RegExp(`(^|\\s)dia ${at.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(\\s|$)`);
-        expect(are.test(help)).toBe(true);
+        expect(missingTokens(help, alias)).toEqual([]);
       }
     }
+  });
+
+  test("反向：塞一条不存在的二级命令必须被判失败（防「只查一级」蒙混）", () => {
+    expect(missingTokens(help, "msg bogus-sub")).toEqual(["bogus-sub"]);
+    expect(missingTokens(help, "persona bogus-sub")).toEqual(["bogus-sub"]);
+    expect(missingTokens(help, "no-such-cmd")).toEqual(["no-such-cmd"]);
+    // 真实二级命令仍然通过（不是把判定写成恒真）
+    expect(missingTokens(help, "msg send")).toEqual([]);
+    expect(missingTokens(help, "wb track open")).toEqual([]);
   });
 
   test("顶层常用命令覆盖清单不缺项（反向：别只覆盖好写的）", () => {

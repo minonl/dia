@@ -1369,6 +1369,49 @@ export interface RenderDriftReport {
   skipped?: string;
 }
 
+export interface RenderMigration {
+  id: string;
+  version: string;
+  /** ok=本来就一致（没写盘）｜rendered=已重渲染｜would-render=dryRun 下发现漂移｜error=失败（只告警） */
+  action: "ok" | "rendered" | "would-render" | "error";
+  /** 写盘前发现的漂移条数 */
+  drift: number;
+  /** 实际写回的产物条数 */
+  applied?: number;
+  error?: string;
+}
+
+/**
+ * 升级迁移：把**已生效**的 persona 重渲染一次，让渲染期望的变化自动收敛。
+ *
+ * 为什么需要：dia 升级可能改变「期望字节」（如 agent md 末尾追加 dia 能力索引块）。不做迁移的话，
+ * 用户升级后第一次 `dia persona render <id> --check` / `dia persona verify <id>` 直接是红的 ——
+ * 而 `--check` 的严格性必须保留（不能为了兼容把漂移检测放水）。
+ *
+ * 语义：
+ *   · 只处理 `active.effective(id)` 能解析出「生效版本」的 persona（与 `--check` 同一口径）；
+ *   · 先 `render --check`：无漂移 → 不写盘（action=ok）；
+ *   · 有漂移 → 真渲染一次（写前照例备份到 `<data>/backups/render-<ts>/`）；
+ *   · **任何失败都不抛出**：单条记 error，由调用方决定只告警（postinstall 绝不能失败）。
+ */
+export function migrateRendered(opts: { dryRun?: boolean } = {}): RenderMigration[] {
+  const rows: RenderMigration[] = [];
+  for (const p of list()) {
+    const eff = active.effective(p.id);
+    if (!eff) continue;
+    try {
+      const chk = render(p.id, { version: eff.version, check: true });
+      if (!chk.drift.length) { rows.push({ id: p.id, version: eff.version, action: "ok", drift: 0 }); continue; }
+      if (opts.dryRun) { rows.push({ id: p.id, version: eff.version, action: "would-render", drift: chk.drift.length }); continue; }
+      const res = render(p.id, { version: eff.version });
+      rows.push({ id: p.id, version: eff.version, action: "rendered", drift: chk.drift.length, applied: res.drift.length });
+    } catch (e: any) {
+      rows.push({ id: p.id, version: eff.version, action: "error", drift: 0, error: String(e?.message || e).split("\n")[0] });
+    }
+  }
+  return rows;
+}
+
 /**
  * 渲染产物的**只读**漂移查询（doctor 用：不写盘、不备份、不改 `dia.lock`）。
  *

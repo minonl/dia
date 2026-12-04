@@ -49,6 +49,7 @@ import { runJob, runJobCapture, jobRootResolved, refreshJobCopy } from "../../..
 import * as service from "../../../src/service.ts";
 import { helpGate, helpRequested, renderHelp, warnUnknownFlags } from "./help.ts";
 import { guideCli, capabilitiesCli } from "./guide.ts";
+import { MSG_HELP } from "./msg-help.ts";
 
 function out(s: string) { process.stdout.write(s + "\n"); }
 function err(s: string) { process.stderr.write(s + "\n"); }
@@ -789,25 +790,8 @@ async function msgCli(argv: string[]): Promise<number> {
   const sub = rawSub;
   const asJson = has(args, "--json");
   if (!sub || sub === "help" || sub === "--help" || sub === "-h") {
-    out(`dia msg —— 跨会话消息（单一存储：~/.dia/collab/，收件人一律是会话 id）
-
-  dia msg send <ses_id> --subject S (--body B|--body-file F) [--kind K] [--requires-reply] [--to ses_id] [--wake|--no-wake]
-  dia msg inbox [--unread] [--all] [--expose] [--json]
-  dia msg show <id> [--json]
-  dia msg status <id> [--json]          # 单条状态 + 时间线（只读）
-  dia msg ack <id> | dia msg reply <id> --body B | dia msg close <id> --reason R
-  dia msg deliver <ses_id> <id> [--transport file|tmux|acp|opencode-api] [--wait] [--wake|--no-wake]   # 显式重投（默认异步）
-  dia msg trace <id> [--json] | dia msg stats [--since 7d] | dia msg seen <id…>
-  dia msg migrate [--dry-run|--apply]   # 旧 ~/.dia/msg → ~/.dia/collab/inbox（默认只报告）
-  dia msg analyze-storage [--json]      # 只读体检：v1 残留 / v2 现状 / 事件流健康度
-  dia msg burn [--closed] [--dry-run|--apply]   # 正文即焚：终态消息的 body 批量清掉（日常由 upkeep 自动清；这里手动兜底，默认 dry-run）
-  dia msg upkeep | dia msg retry | dia msg escalate --due | dia msg dsh [install|check]
-
-  --wake / --no-wake：**一般不需要**。唤醒策略默认按 kind 自动：
-      question/handoff → 立即唤醒（resume:true）；notify/reply → 只入队（resume:false，不花 token）。
-      只有想临时改这一条的行为时才显式覆盖（随消息持久化，重投沿用）。
-
-  （v1 的 <agent> 名投递已下线：needs-info / stuck / thread / agents / delivered 见 --help 里的替代命令）`);
+    // 与 `dia msg --help` 同源：文案在 msg-help.ts（help.ts 的 HELP_TEXTS["msg"] 引用同一常量）
+    out(MSG_HELP);
     return 0;
   }
   if (sub in RETIRED) {
@@ -2194,6 +2178,18 @@ export async function main(rawArgv: string[]): Promise<number> {
       const jr = refreshJobCopy();
       if (jr?.updated) out(`dia-job 副本已刷新（${jr.path}）`);
     } catch { /* 自举失败不影响升级结果 */ }
+    // 渲染迁移必须由**新装的那份** CLI 执行：当前进程仍是升级前的代码，
+    // dia 新版本可能改了「期望字节」（如 agent md 追加能力索引块），用旧代码重渲染等于没迁移。
+    // npm 12 默认拦安装脚本 → 这里显式补跑一次（幂等、写前备份、失败只告警）。
+    try {
+      const bin = join(paths.installDir(), "bin", "dia.js");
+      if (existsSync(bin)) {
+        const r2 = spawnSync(process.execPath, [bin, "postinstall", "--quiet"], { stdio: "inherit", timeout: 120_000 });
+        if (r2.status !== 0) out("! 渲染迁移未完成（新 CLI 的 postinstall 非 0）；可手动跑 dia postinstall");
+      }
+    } catch (e: any) {
+      out(`! 渲染迁移跳过（${e?.message || e}）；可手动跑 dia postinstall`);
+    }
     // 升级只换 CLI；已 adopt 仓的钩子是生成副本，模板版本不一致时提醒（不自动改别的仓）
     try {
       const commonRaw = execFileSync("git", ["rev-parse", "--git-common-dir"], {
@@ -2475,6 +2471,17 @@ export async function main(rawArgv: string[]): Promise<number> {
       }
     } catch (e: any) {
       if (!quiet) err(`postinstall: 跳过（${e?.message || e}）`);
+    }
+    // 升级迁移：dia 升级可能改变「期望字节」（如 agent md 末尾追加 dia 能力索引块）。
+    // 不重渲染的话，用户装完第一次 `dia persona render <id> --check` / `verify` 就是红的；
+    // 而 --check 的严格性要保留（不做兼容窗口放水）。渲染幂等、写前备份、失败只告警。
+    try {
+      const mig = persona.migrateRendered();
+      const done = mig.filter((m) => m.action === "rendered");
+      if (!quiet && done.length) out(`postinstall: 已重渲染 ${done.length} 个 persona（升级迁移）：${done.map((m) => m.id).join(", ")}`);
+      for (const m of mig) if (m.action === "error" && !quiet) err(`postinstall: ${m.id} 重渲染跳过（${m.error}）`);
+    } catch (e: any) {
+      if (!quiet) err(`postinstall: 渲染迁移跳过（${e?.message || e}）`);
     }
     return 0; // 绝不因为自举失败让 npm install 失败
   }

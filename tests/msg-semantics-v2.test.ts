@@ -66,6 +66,15 @@ describe("ack = 认领", () => {
     expect(m.burn_reason).toBe("closed");
   }, 20000);
 
+  test("逃生开关：DIA_MSG_ACK_BURN=1 恢复旧「ack 即焚」", () => {
+    const id = send();
+    expect(run(["ack", id, "--json"], { DIA_SESSION_ID: "ses_b", DIA_MSG_ACK_BURN: "1" }).status).toBe(0);
+    const m = readMsg("ses_b", id);
+    expect(m.state).toBe("acked");
+    expect(m.body).toBe("");
+    expect(m.burn_reason).toBe("acked");
+  }, 20000);
+
   test("ack 冻结升级：ACK_HOLD 内不升级；到期升级但正文保留", () => {
     const id = send({ "--kind": "question", "--requires-reply": "" } as any);
     run(["ack", id, "--json"], { DIA_SESSION_ID: "ses_b" });

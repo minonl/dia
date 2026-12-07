@@ -1351,7 +1351,7 @@ export function markReplied(originalId: string, replyId: string): MessageV2 {
 export function ack(sessionId: string, id: string): MessageV2 {
   // v2（D1）：ack = **认领**——正文保留、冻结升级时钟。只有 close 才焚正文。
   // 允许 escalated → acked（认领已升级的旧消息，这是「我接了，别催」的唯一动作）。
-  return mutate(sessionId, id, (x) => {
+  const m = mutate(sessionId, id, (x) => {
     if (x.state === "acked") return;
     if (!["pending", "delivered", "escalated"].includes(x.state)) {
       throw new Error(`E_STATE: ${id} 是 ${x.state}，不能 ack`);
@@ -1369,6 +1369,9 @@ export function ack(sessionId: string, id: string): MessageV2 {
       latency_ms: Math.max(0, Date.now() - Date.parse(x.delivered_at || x.created_at)),
     });
   });
+  // 逃生开关（0.4.0）：老脚本依赖「ack 即焚」时，DIA_MSG_ACK_BURN=1 恢复旧行为。
+  if (process.env.DIA_MSG_ACK_BURN === "1") return burn(m.to.session_id, id, "acked");
+  return m;
 }
 
 /** thread 往返上限（超过就拒绝继续 reply）。 */

@@ -1442,7 +1442,7 @@ async function collabCli(argv: string[]): Promise<number> {
       }).filter((n): n is number => n !== null);
       const opts = {
         unread: has(args, "--unread"), all: has(args, "--all"), includeAcked: has(args, "--include-acked"),
-        includeArchived: has(args, "--include-archived"),
+        includeArchived: has(args, "--include-archived"), includeFyi: has(args, "--include-fyi"),
         limit: Number(flag(args, "--limit") || 0),
         sort: (flag(args, "--sort") === "arrival" ? "arrival" : "priority") as "arrival" | "priority",
         classes: classes.length ? classes : undefined,

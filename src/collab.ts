@@ -180,6 +180,8 @@ export interface InboxOptions {
   includeAcked?: boolean;
   /** 默认不列出已归档（>365d）消息 */
   includeArchived?: boolean;
+  /** 默认不列出「已升级的 notify」（FYI 噪音；`--include-fyi` 才看） */
+  includeFyi?: boolean;
   limit?: number;
   sort?: "arrival" | "priority";
   classes?: number[];
@@ -1002,6 +1004,7 @@ export function inbox(sessionId: string, opts: InboxOptions = {}): MessageV2[] {
   const id = normalizeSessionId(sessionId);
   let rows = readAll(id).map((x) => x.msg);
   if (!opts.includeArchived) rows = rows.filter((m) => !m.archived_at);
+  if (!opts.includeFyi) rows = rows.filter((m) => !(m.state === "escalated" && m.kind === "notify"));
   if (opts.unread) rows = rows.filter((m) => m.state === "pending" || m.state === "delivered");
   else if (!opts.all) {
     // v2：OPEN（含 escalated）默认可见；acked 需要 --include-acked（认领后不必每次重读全文）
@@ -1644,6 +1647,8 @@ export function escalateDue(opts: { now?: Date; ackTtlMs?: number; ttlMs?: numbe
     for (const f of listInboxFiles(sid)) {
       const m = readJson<MessageV2>(f);
       if (!m || m.legacy || TERMINAL.includes(m.state) || m.state === "escalated") continue;
+      // v2：升级 = 催办。notify 是告知（FYI），不该进催办列表——2026-12-07 实测 896 条 escalated 里 886 是 notify。
+      if (m.kind === "notify" && !m.requires_reply) continue;
       const base = sem.escalationBaseMs(m);
       if (base === null) continue;
       // 认领过的消息按 ACK_HOLD 计时（ack 是承诺：给认领人一个履约窗口）

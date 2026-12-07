@@ -36,8 +36,8 @@ const rewrite = (sid: string, id: string, fn: (m: any) => void) => {
   fn(m);
   writeFileSync(p, JSON.stringify(m));
 };
-const send = (extra: Record<string, string> = {}) => {
-  const r = run(["send", "--to", "ses_b", "--body", "正文", "--subject", "S", "--json"], { DIA_SESSION_ID: "ses_a", ...extra });
+const send = (args: string[] = [], extra: Record<string, string> = {}) => {
+  const r = run(["send", "--to", "ses_b", "--body", "正文", "--subject", "S", "--json", ...args], { DIA_SESSION_ID: "ses_a", ...extra });
   if (r.status !== 0) throw new Error(r.stdout + r.stderr);
   return JSON.parse(r.stdout).id as string;
 };
@@ -76,7 +76,7 @@ describe("ack = 认领", () => {
   }, 20000);
 
   test("ack 冻结升级：ACK_HOLD 内不升级；到期升级但正文保留", () => {
-    const id = send({ "--kind": "question", "--requires-reply": "" } as any);
+    const id = send(["--kind", "question", "--requires-reply"]);
     run(["ack", id, "--json"], { DIA_SESSION_ID: "ses_b" });
     // created 拨到 5h 前，acked 拨到 1h 前：旧语义会因为 created>30min 升级；新语义 hold=4h 内不动
     rewrite("ses_b", id, (m) => {
@@ -118,8 +118,15 @@ describe("收件箱与指标", () => {
     expect(run(["inbox", "--include-acked", "--json"], { DIA_SESSION_ID: "ses_b" }).stdout).toContain(id);
   }, 20000);
 
+  test("escalated 的 notify 默认隐藏（--include-fyi 才看）", () => {
+    const id = send(["--kind", "notify"]);
+    rewrite("ses_b", id, (m) => { m.state = "escalated"; m.escalated_at = new Date().toISOString(); });
+    expect(run(["inbox", "--json"], { DIA_SESSION_ID: "ses_b" }).stdout).not.toContain(id);
+    expect(run(["inbox", "--include-fyi", "--json"], { DIA_SESSION_ID: "ses_b" }).stdout).toContain(id);
+  }, 20000);
+
   test("escalated 默认出现在 dia in（不再消失）", () => {
-    const id = send();
+    const id = send(["--kind", "handoff"]);
     rewrite("ses_b", id, (m) => {
       m.state = "escalated";
       m.escalated_at = new Date().toISOString();

@@ -87,6 +87,15 @@ describe("exposed 扫描（方案 B）", () => {
     expect(m.state).toBe("delivered");
   }, 20000);
 
+  test("真实 id 形态（含连字符）也能命中", () => {
+    seed("ses_b", "m-mx8ocwxe-6f1417");
+    makeOpencodeDb([
+      { sid: "ses_b", seq: 1, type: "user", data: JSON.stringify({ text: "[dia-msg]\\nid=m-mx8ocwxe-6f1417 from=ses_a" }) },
+    ]);
+    expect(exposeScan.scanExposed().marked).toBe(1);
+    expect(readMsg("ses_b", "m-mx8ocwxe-6f1417").exposed_at).toBeTruthy();
+  }, 20000);
+
   test("pointer 在最后一次 compaction 之前 → 不算（避免高估）", () => {
     seed("ses_b", "m-p2");
     makeOpencodeDb([

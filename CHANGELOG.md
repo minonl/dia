@@ -6,6 +6,19 @@
 
 （暂无）
 
+## 0.5.0 — 2026-12-07
+
+### feat(msg): exposed 扫描 + 老化回收/归档（语义 v2 迭代 2/3）
+
+- `exposed` 自动采集（方案 B）：读 opencode 的 `session_message`（只取 `seq > 最后一次 compaction` 的
+  `type='user'` 消息），命中指针 id 才写 `exposed_at`；`markExposedOnly` 幂等且不再污染 `delivered_at`。
+  触发：`dia msg upkeep` 与 `dia in`；失败一律降级 `skipped`（`dia doctor` 的 `collab.expose_scan` 可见）。
+- 老化阶梯：超 `DIA_MSG_BODY_RETENTION_MS`（90d）焚正文并置 `expired`；
+  超 `DIA_MSG_ARCHIVE_MS`（365d）打 `archived_at`，默认列表/统计不计入（`--include-archived` 可查）。
+- 语义见 `docs/design/msg-semantics-v2.md`。
+
+## 0.4.0 — 2026-12-07
+
 ## 0.4.0 — 2026-12-07
 
 ### feat(msg)!: 语义 v2 —— ack 认领、只有 close 焚、escalated 可见可认领

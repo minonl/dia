@@ -38,7 +38,7 @@ function session(sid: string) {
 
 type Seed = {
   id: string; sid: string; body?: string; state?: string; ageMs?: number;
-  attempts?: number; nextRetryAt?: string; bodyRef?: string; injectedAt?: string;
+  attempts?: number; nextRetryAt?: string; bodyRef?: string; injectedAt?: string; kind?: string;
 };
 function seed(o: Seed) {
   const dir = join(root, "collab", "inbox", o.sid);
@@ -48,7 +48,7 @@ function seed(o: Seed) {
   writeFileSync(join(dir, `${o.id}.json`), JSON.stringify({
     schema: 2, id: o.id, thread_id: "th-burn", seq: 1,
     from: { session_id: "ses_from" }, to: { session_id: o.sid },
-    kind: "notify", subject: `s-${o.id}`,
+    kind: o.kind || "notify", subject: `s-${o.id}`,
     ...(o.body !== undefined ? { body: o.body, body_bytes: bytes } : {}),
     ...(o.bodyRef ? { body_ref: o.bodyRef } : {}),
     requires_reply: false, hops: 0, idempotency_key: `th-burn#${o.id}`,
@@ -121,7 +121,7 @@ describe("正文即焚：ack", () => {
 describe("正文即焚：超时 / 不可投递", () => {
   test("超时升级 → 只改状态并催办，**正文保留**（v2：只有 close 焚）", () => {
     session("ses_a");
-    seed({ id: "m-old", sid: "ses_a", body: "超时正文", ageMs: 5 * 3600_000, injectedAt: new Date().toISOString() });
+    seed({ id: "m-old", sid: "ses_a", body: "超时正文", ageMs: 5 * 3600_000, injectedAt: new Date().toISOString(), kind: "handoff" });
     const r = run(["escalate", "--due"]);
     if (r.status !== 0) console.error(r.stdout, r.stderr);
     expect(r.stdout).toContain("m-old");
@@ -137,7 +137,7 @@ describe("正文即焚：超时 / 不可投递", () => {
 
   test("超时升级但从未送达（injected_at 为空）→ 只标 escalated，正文保留（P1 守卫）", () => {
     session("ses_a");
-    seed({ id: "m-never", sid: "ses_a", body: "没送到过的正文", ageMs: 5 * 3600_000 });
+    seed({ id: "m-never", sid: "ses_a", body: "没送到过的正文", ageMs: 5 * 3600_000, kind: "handoff" });
     const r = run(["escalate", "--due"]);
     expect(r.status).toBe(0);
     const m = readMsg("ses_a", "m-never");

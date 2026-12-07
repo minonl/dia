@@ -6,6 +6,15 @@
 
 （暂无）
 
+## 0.6.0 — 2026-12-07
+
+### feat(msg): 升级只催「需要动作」的消息；默认收件箱过滤 FYI 噪音
+
+- `escalateDue` 跳过 `notify`（除非 `requires_reply`）：升级 = 催办，FYI 不该进催办列表
+  （2026-12-07 实测：896 条 escalated 里 886 条是 notify，把真待办淹没了）。
+- `dia in` / `dia msg inbox` 默认不列「已升级的 notify」；`--include-fyi` 才看。
+- 存量清理建议：`close --reason no-follow-on` 收掉历史噪音（正文会焚，可先备份）。
+
 ## 0.5.1 — 2026-12-07
 
 ### fix(msg): exposed 扫描的 id 正则漏了连字符

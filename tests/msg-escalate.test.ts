@@ -40,7 +40,7 @@ function seed(opts: { id: string; sid: string; ageMs: number; state?: string; pa
 
 describe("msg escalate / retry", () => {
   test("超过 TTL 的 pending → escalated（写事件）", () => {
-    seed({ id: "m-old", sid: "ses_a", ageMs: 5 * 3600_000 });
+    seed({ id: "m-old", sid: "ses_a", ageMs: 5 * 3600_000, kind: "handoff" });
     const r = run(["msg", "escalate", "--due"]);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain("m-old");
@@ -49,6 +49,15 @@ describe("msg escalate / retry", () => {
     const evDir = join(root, "collab", "events");
     const ev = readdirSync(evDir).map((f) => readFileSync(join(evDir, f), "utf8")).join("");
     expect(ev).toContain("escalated");
+  });
+
+  test("notify（非 requires_reply）不升级：升级=催办，FYI 不进催办列表", () => {
+    seed({ id: "m-fyi", sid: "ses_a", ageMs: 5 * 3600_000, kind: "notify" });
+    const r = run(["msg", "escalate", "--due"]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).not.toContain("m-fyi");
+    const m = JSON.parse(readFileSync(join(root, "collab", "inbox", "ses_a", "m-fyi.json"), "utf8"));
+    expect(m.state).toBe("pending");
   });
 
   test("未到期不升级", () => {
@@ -71,7 +80,7 @@ describe("msg escalate / retry", () => {
 
 describe("msg upkeep", () => {
   test("一次跑完 retry + escalate，--json 有两者", () => {
-    seed({ id: "m-old", sid: "ses_a", ageMs: 5 * 3600_000 });
+    seed({ id: "m-old", sid: "ses_a", ageMs: 5 * 3600_000, kind: "handoff" });
     const r = run(["msg", "upkeep", "--json"]);
     expect(r.status).toBe(0);
     const d = JSON.parse(r.stdout);

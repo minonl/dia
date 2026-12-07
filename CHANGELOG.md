@@ -6,6 +6,26 @@
 
 （暂无）
 
+## 0.4.0 — 2026-12-07
+
+### feat(msg)!: 语义 v2 —— ack 认领、只有 close 焚、escalated 可见可认领
+
+⚠️ **行为变化（breaking）**：
+
+- `dia ack` 不再焚正文：ack = **认领**，正文保留；升级时钟从认领时刻重新计
+  （`DIA_MSG_ACK_HOLD_MS`，默认 4h）。**只有 `dia close` 才焚正文**。
+- `dia reply` 不再焚原消息正文（回复即处理证据）。
+- 超时升级（`escalated`）不再焚正文；`escalated` 重新出现在默认收件箱，并允许 `dia ack` 认领。
+- 批量 `dia msg burn` 只收 `closed`；新增 `dia msg burn <id>` 单条止血。
+- `dia in` 默认不列已认领（`acked`）的消息，需要 `--include-acked`。
+- 新增指标 `claimedNotClosed`（认领未完结）→ `dia msg stale` 与 `doctor collab.claimed`。
+- 口径单一化：`src/msg-semantics.ts` 统一 OPEN/FINAL/BURNABLE、消费判定与升级基准。
+
+**迁移**：存量 acked 数据无需回填（`state=acked` 现为 0）。老脚本依赖「ack 即焚」时设
+`DIA_MSG_ACK_BURN=1` 恢复旧行为（默认关闭）。设计见 `docs/design/msg-semantics-v2.md`（含长期不 close 的老化阶梯）。
+
+## 0.3.6 — 2026-12-04
+
 ## 0.3.6 — 2026-12-04
 
 ### feat(msg): 卡住的待办可观测

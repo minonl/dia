@@ -53,6 +53,8 @@ v2 把「事实」与「状态」拆开，并把「焚正文」收敛成**只有
 - 数据源：`DIA_EXPOSE_DB || ~/.local/share/opencode/opencode.db`（只读）+ dsh 的 `session.v4.jsonl.zstd`（复用 `src/ingest.ts` 的 `parseDsh`）。
 - 判据：某会话**当前历史**里的 `type='user'` 文本含 `\bid=(m-[a-z0-9-]+)`；「当前历史」= `seq > (select max(seq) ... where type='compaction')`（**compaction 之前的指针不算**）。
 - 触发：`dia msg upkeep`（300s，既有 job）与 `dia in` 开头各跑一次。
+- 实现要点：指针在 DB 里是 JSON 转义文本（换行是字面 `\n`），`\b`/lookbehind 会被那个 `n` 挡住，
+  直接匹配 `id=m-…` 再用「该 id 是否属于本会话收件箱」过滤；沙盒（temp 数据根且未显式给 `DIA_EXPOSE_DB`）跳过。
 - 失败降级：DB 缺失 / schema 不符 / 解压失败 → 记 `context.exposed_skipped`，返回 0，**不抛、不改状态**。
 - 口径声明：`exposed` = 「进入模型请求」，**不等于模型读过**；`dia msg stats` 需要显示这句注脚。
 - 开关：`DIA_EXPOSE_SCAN=0` 一票关闭；doctor 加 `collab.expose_scan` 探针（读取失败判黄）。
@@ -81,7 +83,7 @@ v2 把「事实」与「状态」拆开，并把「焚正文」收敛成**只有
 | 周提醒 | escalated 每 7 天 | 汇总一条（不逐条打扰）：`N 条已升级未完结` | 否 |
 | 烂尾可见 | 30 天 | 进周报 + `claimed_but_not_closed` 指标 + `dia msg stale --older-than-days 30` | 否 |
 | 内容回收 | 90 天（`DIA_MSG_BODY_RETENTION_MS`） | 焚正文，保留元数据 + `body_sha256`，状态置 **`expired`**（新终态：不进 backlog、可 `show` 审计） | 是 |
-| 归档 | 365 天 | 移入 `archive/`，默认列表/统计不再计入（`--include-archived` 可查） | 已回收 |
+| 归档 | 365 天 | 打 `archived_at`，默认列表/统计不再计入（`--include-archived` 可查） | 已回收 |
 
 要点：
 - **`expired` 不是 close**：它只表示「正文已回收、事情仍未完结」，故不进 backlog（避免永久积压），但审计可查。

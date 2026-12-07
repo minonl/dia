@@ -78,6 +78,8 @@ export interface MessageV2 {
   idempotency_key: string;
   created_at: string;
   state: State;
+  /** v2：归档时间（超过 DIA_MSG_ARCHIVE_MS 后默认列表/统计不再计入） */
+  archived_at?: string;
   /** v2：ack 的语义（claim=认领，done=历史语义「已处理并焚正文」；缺省=历史数据） */
   ack_kind?: "claim" | "done";
   delivered_at?: string;
@@ -176,6 +178,8 @@ export interface InboxOptions {
   all?: boolean;
   /** 默认不列出「已认领」的消息（正文可读，避免每次 `dia in` 重读全部已认领正文） */
   includeAcked?: boolean;
+  /** 默认不列出已归档（>365d）消息 */
+  includeArchived?: boolean;
   limit?: number;
   sort?: "arrival" | "priority";
   classes?: number[];
@@ -997,6 +1001,7 @@ export function deliverApi(
 export function inbox(sessionId: string, opts: InboxOptions = {}): MessageV2[] {
   const id = normalizeSessionId(sessionId);
   let rows = readAll(id).map((x) => x.msg);
+  if (!opts.includeArchived) rows = rows.filter((m) => !m.archived_at);
   if (opts.unread) rows = rows.filter((m) => m.state === "pending" || m.state === "delivered");
   else if (!opts.all) {
     // v2：OPEN（含 escalated）默认可见；acked 需要 --include-acked（认领后不必每次重读全文）
@@ -1315,23 +1320,33 @@ export function markDeliveredBatch(sessionId: string, ids: string[]): number {
 }
 
 /** 模型侧回执（hook/宿主调用）：记录 exposed_at，不改 ack 状态 */
-export function markExposed(sessionId: string, ids: string[]): number {
+/**
+ * 记「进入模型请求」（v2）。**幂等**：已写过 exposed_at 的消息不重写文件、不重复落事件。
+ * **不写 delivered_at**（R6 实测旧实现会污染送达率；delivered 只代表 `dia in` 打印过）。
+ */
+export function markExposedOnly(sessionId: string, ids: string[], at?: string): number {
   const sid = normalizeSessionId(sessionId);
   const want = new Set(ids);
   return withLock(`inbox-${sid}`, () => {
-    const at = now();
+    const stamp = at || now();
     let n = 0;
     for (const f of listInboxFiles(sid)) {
       const msg = readJson<MessageV2>(f);
       if (!msg || !want.has(msg.id) || msg.legacy) continue;
-      if (!msg.delivered_at) { msg.delivered_at = at; msg.first_touch_at = at; }
-      if (!msg.exposed_at) { msg.exposed_at = at; n++; }
+      if (msg.exposed_at) continue; // 幂等：不再重写、不重复事件
+      msg.exposed_at = stamp;
       if (msg.state === "pending") msg.state = "delivered";
       writeAtomic(f, JSON.stringify(msg, null, 1) + "\n");
       trace.fact({ event: "context.exposed", msg_id: msg.id, thread_id: msg.thread_id, actor: sid, to_state: "exposed" });
+      n += 1;
     }
     return n;
   });
+}
+
+/** 人工回执入口（`dia msg seen` / `dia in --expose`）：语义与扫描器相同（幂等、不写 delivered）。 */
+export function markExposed(sessionId: string, ids: string[]): number {
+  return markExposedOnly(sessionId, ids);
 }
 
 /** `dia out --reply-to` 补记：把原消息置 replied（避免 reply_rate 低估） */
@@ -1513,7 +1528,7 @@ export function stalePending(opts: { now?: Date; olderThanMs?: number } = {}) {
   const nowMs = (opts.now ?? new Date()).getTime();
   const limit = opts.olderThanMs ?? Number(process.env.DIA_MSG_STALE_MS || 30 * 60_000);
   const rows = allMessages().filter((m) => {
-    if (m.legacy || m.burned_at || m.exhausted_at) return false;
+    if (m.legacy || m.burned_at || m.exhausted_at || m.archived_at) return false;
     if (!sem.isOpen(m) || m.state === "acked") return false; // 认领过的进 claimedNotClosed
     if (sem.isConsumed(m)) return false;
     const t = tsOf(m.created_at);
@@ -1531,7 +1546,7 @@ export function stalePending(opts: { now?: Date; olderThanMs?: number } = {}) {
 /** 认领了但一直没 close/reply 的消息（v2 新增指标：ack=认领之后最需要盯的集合）。 */
 export function claimedNotClosed(opts: { now?: Date } = {}) {
   const nowMs = (opts.now ?? new Date()).getTime();
-  const rows = allMessages().filter((m) => m.state === "acked" && !m.replied_at && !m.closed_at);
+  const rows = allMessages().filter((m) => m.state === "acked" && !m.replied_at && !m.closed_at && !m.archived_at);
   const oldest = rows.reduce((acc, m) => {
     const t = m.acked_at ? Date.parse(m.acked_at) : NaN;
     return Number.isNaN(t) ? acc : Math.max(acc, nowMs - t);
@@ -1785,14 +1800,74 @@ export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}
 
 /** 定时维护入口：清扫终态正文 → 重投到期消息 → 超时升级 → 再清扫（把刚产生的终态收掉）。
  *  `dia job` 每 300s 调一次；开关头的清扫是关键：进程重启后第一轮就把遗留的终态正文清干净，不依赖手动 --apply。 */
-export function upkeep(opts: { now?: Date } = {}): {
+export function upkeep(opts: { now?: Date; scan?: () => any } = {}): {
   retried: ReturnType<typeof retryDue>;
   escalated: ReturnType<typeof escalateDue>;
   swept: { scanned: number; burned: number };
+  expired: { scanned: number; burned: number };
 } {
   const head = sweepBurn();          // 开头：清「历史遗留 + 上次没跑完」的终态正文（幂等）
   const retried = retryDue({ now: opts.now });
   const escalated = escalateDue({ now: opts.now });
+  // exposed 扫描（v2 方案 B）：给「指针进了模型请求」的消息补 exposed_at（由调用方注入，避免循环依赖）
+  try { opts.scan?.(); } catch { /* 扫描失败不影响主流程 */ }
+  // 老化回收：超过保留期的正文焚掉、状态置 expired（幂等）
+  let expired = { scanned: 0, burned: 0 };
+  try { expired = expireBodies({ now: opts.now }); } catch { /* ignore */ }
+  try { archiveOld({ now: opts.now }); } catch { /* ignore */ }
   const tail = sweepBurn();          // 结尾：把本轮升级/关闭产生的终态一并收掉
-  return { retried, escalated, swept: { scanned: head.scanned, burned: head.burned + tail.burned } };
+  return { retried, escalated, swept: { scanned: head.scanned, burned: head.burned + tail.burned }, expired };
+}
+
+/** 归档：超过 DIA_MSG_ARCHIVE_MS（默认 365d）的消息打 archived_at，默认列表/统计不再计入。 */
+export function archiveOld(opts: { now?: Date; archiveMs?: number } = {}): number {
+  const nowMs = (opts.now ?? new Date()).getTime();
+  const limit = opts.archiveMs ?? Number(process.env.DIA_MSG_ARCHIVE_MS || 365 * 86400_000);
+  let n = 0;
+  for (const sid of allSessionsWithInbox()) {
+    if (!SESSION_RE.test(sid)) continue;
+    for (const f of listInboxFiles(sid)) {
+      const m = readJson<MessageV2>(f);
+      if (!m || m.legacy || m.archived_at) continue;
+      const t = Date.parse(m.created_at);
+      if (Number.isNaN(t) || nowMs - t <= limit) continue;
+      try {
+        mutate(sid, m.id, (x) => { x.archived_at = now(); });
+        n += 1;
+      } catch { /* ignore */ }
+    }
+  }
+  return n;
+}
+
+/** 老化回收（v2 §5.1）：超过 DIA_MSG_BODY_RETENTION_MS（默认 90d）的消息焚正文，
+ *  状态置 `expired`（未完结但内容已回收；不进 backlog、可审计）。只处理未焚且有正文的。 */
+export function expireBodies(opts: { now?: Date; retentionMs?: number; apply?: boolean } = {}): { scanned: number; burned: number } {
+  const nowMs = (opts.now ?? new Date()).getTime();
+  const retention = opts.retentionMs ?? Number(process.env.DIA_MSG_BODY_RETENTION_MS || 90 * 86400_000);
+  const apply = opts.apply !== false;
+  let scanned = 0;
+  let burned = 0;
+  for (const sid of allSessionsWithInbox()) {
+    if (!SESSION_RE.test(sid)) continue;
+    for (const f of listInboxFiles(sid)) {
+      const m = readJson<MessageV2>(f);
+      if (!m || m.legacy || m.burned_at) continue;
+      if (!(m.body !== undefined && m.body !== "") && !m.body_ref) continue;
+      const t = Date.parse(m.created_at);
+      if (Number.isNaN(t) || nowMs - t <= retention) continue;
+      scanned += 1;
+      if (!apply) continue;
+      try {
+        mutate(sid, m.id, (x) => {
+          if (burnBodyInPlace(x, "expired")) {
+            if (!sem.isFinal(x)) x.state = "expired";
+          }
+        });
+        burned += 1;
+        trace.fact({ event: "burned", msg_id: m.id, thread_id: m.thread_id, actor: "retention", to_state: m.state, error_code: "expired" });
+      } catch { /* 单条失败不影响整轮 */ }
+    }
+  }
+  return { scanned, burned };
 }

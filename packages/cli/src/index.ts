@@ -7,6 +7,7 @@ import { countCalls } from "../../../src/runtime.ts";
 import { resumeCard } from "../../../src/resume.ts";
 import * as persona from "../../../src/persona.ts";
 import * as collab from "../../../src/collab.ts";
+import * as exposeScan from "../../../src/expose-scan.ts";
 import * as claims from "../../../src/claims.ts";
 import * as graph from "../../../src/graph.ts";
 import * as graphTui from "../../../src/graph-tui.ts";
@@ -804,7 +805,7 @@ async function msgCli(argv: string[]): Promise<number> {
 
   // ── 系统维护类（与「收发某条消息」无关）────────────────────────────
   if (sub === "upkeep") {
-    const r = collab.upkeep();
+    const r = collab.upkeep({ scan: () => exposeScan.scanExposed() });
     if (asJson) { out(JSON.stringify(r, null, 1)); return 0; }
     out(`retried=${r.retried.length}  escalated=${r.escalated.length}  swept=${r.swept.burned}/${r.swept.scanned}`);
     for (const x of r.retried) out(`  retry ${x.id} notified=${x.channel}${x.reason ? `(${x.reason})` : ""}`);
@@ -1433,6 +1434,7 @@ async function collabCli(argv: string[]): Promise<number> {
       return 0;
     }
     if (sub === "in") {
+      try { exposeScan.scanExposed(); } catch { /* 降级：扫描失败不影响收件箱 */ }
       const sid = collab.resolveSessionId(session);
       collab.whoami({ session: sid });
       const classes = (flag(args, "--class") || "").split(",").map((x) => x.trim().toUpperCase()).map((x) => {
@@ -1440,6 +1442,7 @@ async function collabCli(argv: string[]): Promise<number> {
       }).filter((n): n is number => n !== null);
       const opts = {
         unread: has(args, "--unread"), all: has(args, "--all"), includeAcked: has(args, "--include-acked"),
+        includeArchived: has(args, "--include-archived"),
         limit: Number(flag(args, "--limit") || 0),
         sort: (flag(args, "--sort") === "arrival" ? "arrival" : "priority") as "arrival" | "priority",
         classes: classes.length ? classes : undefined,

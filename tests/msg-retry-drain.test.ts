@@ -178,7 +178,7 @@ describe("P1：急消息不再因 attempts 上限永久躺死", () => {
     expect(readMsg("ses_b", id).body).toBe("正文必须留着");
   }, 20000);
 
-  test("已送达（injected_at 有值）+ 升级 → 仍焚正文（旧行为不回归）", () => {
+  test("已送达 + 升级 → 只改状态，正文保留（v2：只有 close 焚）", () => {
     const sent = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "已送达", "--kind", "question", "--body", "旧的正文"]);
     const id = idOf(sent.stdout);
     rewrite("ses_b", id, (m) => {
@@ -190,8 +190,8 @@ describe("P1：急消息不再因 attempts 上限永久躺死", () => {
     expect(r.status).toBe(0);
     const m = readMsg("ses_b", id);
     expect(m.state).toBe("escalated");
-    expect(m.burned_at).toBeTruthy();
-    expect(m.burn_reason).toBe("timeout");
+    expect(m.body).toBe("旧的正文");
+    expect(m.burned_at).toBeUndefined();
   }, 20000);
 });
 

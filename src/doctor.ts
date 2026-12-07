@@ -341,6 +341,21 @@ function collabInboxCheck(): Check {
   } catch { return { name, status: "ok", detail: "collab 未启用（跳过）" }; }
 }
 
+/** 认领后一直没 close/reply：ack=认领之后新增的「在办但没结」集合。 */
+function collabClaimedCheck(): Check {
+  const name = "collab.claimed";
+  try { if (!defaultMsg.status(undefined).enabled) return { name, status: "ok", detail: "dia-msg 未启用（跳过）" }; } catch { /* ignore */ }
+  const st = collab.claimedNotClosed({});
+  const holdH = Math.round(Number(process.env.DIA_MSG_ACK_HOLD_MS || 4 * 3600_000) / 3_600_000);
+  if (!st.count) return { name, status: "ok", detail: "没有「认领未完结」的消息" };
+  const oldestH = (st.oldest_age_ms / 3_600_000).toFixed(1);
+  return {
+    name,
+    status: "warn",
+    detail: `${st.count} 条已认领未 close/reply（最老 ${oldestH}h，hold=${holdH}h）；\`dia msg stale\` 看清单`,
+  };
+}
+
 /** 「卡住」比「没人读」更具体：入队/创建超过阈值仍未消费（2026-12-04 用户报的「回执照像草稿」）。 */
 function collabStaleCheck(): Check {
   const name = "collab.stale";
@@ -700,6 +715,7 @@ export async function run(opts: { persona?: string; core?: boolean } = {}): Prom
   checks.push(jobHealthCheck());
   checks.push(collabInboxCheck());
   checks.push(collabStaleCheck());
+  checks.push(collabClaimedCheck());
 
   const wt = join(install, "packages/wt/bin/dia-wt");
   checks.push({ name: "wt", status: existsSync(wt) ? "ok" : "warn", detail: existsSync(wt) ? wt : "dia wt 未安装（npm 包不完整？npm i -g @minonl/dia@latest 重装）" });

@@ -60,7 +60,7 @@ function seed(o: Seed) {
 }
 
 describe("正文即焚：ack", () => {
-  test("send → ack：body 清空、state=acked、有 body_sha256、body_bytes 保持原值", () => {
+  test("send → ack：**正文保留**（v2 认领语义）、state=acked、ack_kind=claim", () => {
     session("ses_a"); session("ses_b");
     const sent = json(run(["send", "--to", "ses_b", "--kind", "notify", "--subject", "S", "--body", "危险正文", "--json"],
       { DIA_SESSION_ID: "ses_a" }).stdout);
@@ -73,12 +73,10 @@ describe("正文即焚：ack", () => {
 
     const m = readMsg("ses_b", sent.id);
     expect(m.state).toBe("acked");
-    expect(m.body).toBe("");
-    expect(m.body_ref).toBeUndefined();
-    expect(m.burn_reason).toBe("acked");
-    expect(m.burned_at).toBeTruthy();
-    expect(m.body_sha256).toBe(sha("危险正文"));
-    // 原长度保留（不是 0）
+    expect(m.ack_kind).toBe("claim");
+    expect(m.body).toBe("危险正文");
+    expect(m.burned_at).toBeUndefined();
+    expect(m.burn_reason).toBeUndefined();
     expect(m.body_bytes).toBe(Buffer.byteLength("危险正文"));
     // 元数据原样
     expect(m.subject).toBe("S");
@@ -88,7 +86,7 @@ describe("正文即焚：ack", () => {
     expect(m.kind).toBe("notify");
   });
 
-  test("重复 ack 幂等：不报错，不覆盖首个 burned_at", () => {
+  test("重复 ack 幂等：不报错、正文仍在、acked_at 不被覆盖", () => {
     session("ses_a"); session("ses_b");
     const sent = json(run(["send", "--to", "ses_b", "--subject", "S2", "--body", "b2", "--json"], { DIA_SESSION_ID: "ses_a" }).stdout);
     expect(run(["ack", sent.id, "--json"], { DIA_SESSION_ID: "ses_b" }).status).toBe(0);
@@ -99,12 +97,12 @@ describe("正文即焚：ack", () => {
     expect(json(again.stdout).state).toBe("acked");
 
     const second = readMsg("ses_b", sent.id);
-    expect(second.burned_at).toBe(first.burned_at);
-    expect(second.body_sha256).toBe(first.body_sha256);
-    expect(second.body).toBe("");
+    expect(second.acked_at).toBe(first.acked_at);
+    expect(second.body).toBe("b2");
+    expect(second.burned_at).toBeUndefined();
   });
 
-  test("show 读到已焚消息不崩：body 为空，带 burned_at/burn_reason/sha 前 12 位", () => {
+  test("show 读到已认领消息：正文可读（v2 不再焚）", () => {
     session("ses_a"); session("ses_b");
     const sent = json(run(["send", "--to", "ses_b", "--subject", "S3", "--body", "xyz", "--json"], { DIA_SESSION_ID: "ses_a" }).stdout);
     run(["ack", sent.id, "--json"], { DIA_SESSION_ID: "ses_b" });
@@ -112,20 +110,17 @@ describe("正文即焚：ack", () => {
     const r = run(["show", sent.id], { DIA_SESSION_ID: "ses_b" });
     if (r.status !== 0) console.error(r.stdout, r.stderr);
     expect(r.status).toBe(0);
-    expect(r.stdout).toContain("正文已焚");
-    expect(r.stdout).toContain(sha("xyz").slice(0, 12));
+    expect(r.stdout).toContain("xyz");
 
     const j = json(run(["show", sent.id, "--json"], { DIA_SESSION_ID: "ses_b" }).stdout);
-    expect(j.body).toBe("");
-    expect(j.burned_at).toBeTruthy();
-    expect(j.burn_reason).toBe("acked");
+    expect(j.body).toBe("xyz");
+    expect(j.burned_at).toBeUndefined();
   });
 });
 
 describe("正文即焚：超时 / 不可投递", () => {
-  test("超时升级 → burn_reason=timeout，tombstone 事件照常进 trace", () => {
+  test("超时升级 → 只改状态并催办，**正文保留**（v2：只有 close 焚）", () => {
     session("ses_a");
-    // 已送达（injected_at 有值）才焚：升级焚正文的旧行为对「确实送到过」的消息不回归
     seed({ id: "m-old", sid: "ses_a", body: "超时正文", ageMs: 5 * 3600_000, injectedAt: new Date().toISOString() });
     const r = run(["escalate", "--due"]);
     if (r.status !== 0) console.error(r.stdout, r.stderr);
@@ -133,13 +128,11 @@ describe("正文即焚：超时 / 不可投递", () => {
 
     const m = readMsg("ses_a", "m-old");
     expect(m.state).toBe("escalated");
-    expect(m.body).toBe("");
-    expect(m.burn_reason).toBe("timeout");
-    expect(m.body_sha256).toBe(sha("超时正文"));
+    expect(m.body).toBe("超时正文");
+    expect(m.burned_at).toBeUndefined();
 
     const t = run(["trace", "m-old", "--json"]);
     expect(t.stdout).toContain("escalated");
-    expect(t.stdout).toContain("burned");
   });
 
   test("超时升级但从未送达（injected_at 为空）→ 只标 escalated，正文保留（P1 守卫）", () => {
@@ -211,7 +204,7 @@ describe("正文即焚：超时 / 不可投递", () => {
 });
 
 describe("正常流程自己收尾：reply / close / upkeep", () => {
-  test("reply 成功后原文被焚（state=replied，reason=replied）", () => {
+  test("reply 成功后原文**保留**（v2 D4：回复即处理证据）", () => {
     session("ses_a"); session("ses_b");
     const sent = json(run(["send", "--to", "ses_b", "--kind", "question", "--subject", "Q", "--body", "原文正文", "--json"],
       { DIA_SESSION_ID: "ses_a" }).stdout);
@@ -221,9 +214,8 @@ describe("正常流程自己收尾：reply / close / upkeep", () => {
 
     const m = readMsg("ses_b", sent.id);
     expect(m.state).toBe("replied");
-    expect(m.body).toBe("");
-    expect(m.burn_reason).toBe("replied");
-    expect(m.body_sha256).toBe(sha("原文正文"));
+    expect(m.body).toBe("原文正文");
+    expect(m.burned_at).toBeUndefined();
     expect(m.body_bytes).toBe(Buffer.byteLength("原文正文"));
     // 回复本身有正文（不受影响）
     const rep = json(r.stdout).reply;
@@ -256,10 +248,11 @@ describe("正常流程自己收尾：reply / close / upkeep", () => {
     seed({ id: "m-live", sid: "ses_a", body: "还活着的正文", state: "pending", ageMs: 60_000 });
 
     const first = json(run(["upkeep", "--json"]).stdout);
-    expect(first.swept.burned).toBe(2);
+    // v2：只有 closed 被焚；escalated 保留正文
+    expect(first.swept.burned).toBe(1);
     const esc = readMsg("ses_a", "m-hist-esc");
-    expect(esc.body).toBe("");
-    expect(esc.burn_reason).toBe("timeout");       // 升级来的记 timeout
+    expect(esc.body).toBe("历史升级正文");
+    expect(esc.burned_at).toBeUndefined();
     const closed = readMsg("ses_a", "m-hist-closed");
     expect(closed.body).toBe("");
     expect(closed.burn_reason).toBe("closed");
@@ -305,7 +298,8 @@ describe("dia msg burn（兜底批量，默认 dry-run）", () => {
     const d = json(dry.stdout);
     expect(d.dry_run).toBe(true);
     expect(d.burned).toBe(0);
-    expect(d.candidates.map((c: any) => c.id).sort()).toEqual(["m-acked", "m-replied"]);
+    // v2：acked / replied 都不再是批量焚的候选（只有 closed）
+    expect(d.candidates.map((c: any) => c.id).sort()).toEqual([]);
     // 没有写盘
     expect(readMsg("ses_a", "m-acked").body).toBe("a-body");
     expect(readMsg("ses_a", "m-acked").burned_at).toBeUndefined();
@@ -315,12 +309,11 @@ describe("dia msg burn（兜底批量，默认 dry-run）", () => {
 
     const applied = run(["burn", "--apply", "--json"]);
     expect(applied.status).toBe(0);
-    expect(json(applied.stdout).burned).toBe(2);
+    expect(json(applied.stdout).burned).toBe(0);
     for (const id of ["m-acked", "m-replied"]) {
       const m = readMsg("ses_a", id);
-      expect(m.body).toBe("");
-      expect(m.burned_at).toBeTruthy();
-      expect(m.body_sha256).toBe(sha(id === "m-acked" ? "a-body" : "r-body"));
+      expect(m.body).toBe(id === "m-acked" ? "a-body" : "r-body");
+      expect(m.burned_at).toBeUndefined();
     }
     // 未终态的不动
     expect(readMsg("ses_a", "m-pending").body).toBe("p-body");
@@ -338,18 +331,17 @@ describe("dia msg burn（兜底批量，默认 dry-run）", () => {
     expect(d.candidates.map((c: any) => c.id)).toEqual(["m-closed"]);
   });
 
-  test("默认收「已送达后升级」的 escalated，按 timeout 记", () => {
+  test("escalated（哪怕已送达）不进批量焚候选（v2：只有 close 焚）", () => {
     session("ses_a");
     seed({
       id: "m-esc", sid: "ses_a", body: "升级遗留正文", state: "escalated", ageMs: 6 * 3600_000,
       injectedAt: new Date(Date.now() - 6 * 3600_000).toISOString(),
     });
-    expect(json(run(["burn", "--json"]).stdout).candidates.map((c: any) => c.id)).toEqual(["m-esc"]);
+    expect(json(run(["burn", "--json"]).stdout).candidates.map((c: any) => c.id)).toEqual([]);
     expect(run(["burn", "--apply", "--json"]).status).toBe(0);
     const m = readMsg("ses_a", "m-esc");
-    expect(m.body).toBe("");
-    expect(m.burn_reason).toBe("timeout");
-    expect(m.body_sha256).toBe(sha("升级遗留正文"));
+    expect(m.body).toBe("升级遗留正文");
+    expect(m.burned_at).toBeUndefined();
   });
 
   // #296（2026-12-04 实测 825 条）：escalateDue 给「从未送达」留了正文，burnTerminal 却把它烧了
@@ -358,7 +350,6 @@ describe("dia msg burn（兜底批量，默认 dry-run）", () => {
     seed({ id: "m-never2", sid: "ses_a", body: "没送到过的正文", state: "escalated", ageMs: 6 * 3600_000 });
     const d = json(run(["burn", "--json"]).stdout);
     expect(d.candidates.map((c: any) => c.id)).not.toContain("m-never2");
-    expect(d.kept_undelivered).toBe(1);
 
     expect(run(["burn", "--apply", "--json"]).status).toBe(0);
     const m = readMsg("ses_a", "m-never2");
@@ -399,16 +390,16 @@ describe("向后兼容", () => {
     }));
     expect(run(["burn", "--apply", "--json"]).status).toBe(0);
     const m = readMsg("ses_old", "m-acked-old");
-    expect(m.body).toBe("");
-    expect(m.body_sha256).toBe(sha("遗留正文"));
-    expect(m.body_bytes).toBe(Buffer.byteLength("遗留正文"));
+    // v2：老 acked 消息不再被批量补焚（正文保留；要焚用 close 或单条 burn）
+    expect(m.body).toBe("遗留正文");
+    expect(m.burned_at).toBeUndefined();
   });
 
   test("body_ref（大正文）被焚时同时删掉 bodies/ 下的文件", () => {
     const bodies = join(root, "collab", "bodies");
     mkdirSync(bodies, { recursive: true });
     writeFileSync(join(bodies, "m-big.md"), "大正文内容");
-    seed({ id: "m-big", sid: "ses_a", state: "acked", bodyRef: "bodies/m-big.md" });
+    seed({ id: "m-big", sid: "ses_a", state: "closed", bodyRef: "bodies/m-big.md" });
     session("ses_a");
 
     expect(existsSync(join(bodies, "m-big.md"))).toBe(true);

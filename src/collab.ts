@@ -7,6 +7,7 @@ import {
   appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync,
 } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
+import * as sem from "./msg-semantics.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
@@ -77,6 +78,8 @@ export interface MessageV2 {
   idempotency_key: string;
   created_at: string;
   state: State;
+  /** v2：ack 的语义（claim=认领，done=历史语义「已处理并焚正文」；缺省=历史数据） */
+  ack_kind?: "claim" | "done";
   delivered_at?: string;
   /** 模型看到（hook/显式回执）的时间；送达三态：delivered → exposed → acked */
   exposed_at?: string;
@@ -171,6 +174,8 @@ export interface SendOptions {
 export interface InboxOptions {
   unread?: boolean;
   all?: boolean;
+  /** 默认不列出「已认领」的消息（正文可读，避免每次 `dia in` 重读全部已认领正文） */
+  includeAcked?: boolean;
   limit?: number;
   sort?: "arrival" | "priority";
   classes?: number[];
@@ -993,7 +998,10 @@ export function inbox(sessionId: string, opts: InboxOptions = {}): MessageV2[] {
   const id = normalizeSessionId(sessionId);
   let rows = readAll(id).map((x) => x.msg);
   if (opts.unread) rows = rows.filter((m) => m.state === "pending" || m.state === "delivered");
-  else if (!opts.all) rows = rows.filter((m) => !TERMINAL.includes(m.state));
+  else if (!opts.all) {
+    // v2：OPEN（含 escalated）默认可见；acked 需要 --include-acked（认领后不必每次重读全文）
+    rows = rows.filter((m) => sem.isOpen(m) && (opts.includeAcked || m.state !== "acked"));
+  }
   if (opts.classes?.length) rows = rows.filter((m) => opts.classes!.includes(m.class_snapshot ?? 2));
   if (opts.sort === "priority") {
     const ms = (m: MessageV2) => { const t = Date.parse(m.created_at); return Number.isNaN(t) ? Number.MAX_SAFE_INTEGER : t; };
@@ -1212,7 +1220,8 @@ export interface BurnSweepResult {
  *  · escalated 也收：升级时就该焚（burn_reason=timeout），批量是给「上线前就 escalated 的历史消息」补焚；
  *  · 正常路径由 upkeep()/collab enable 自动跑（apply=true）；`dia msg burn --apply` 只是手动兜底。 */
 export function burnTerminal(opts: { closedOnly?: boolean; apply?: boolean } = {}): BurnSweepResult {
-  const want = new Set<State>(opts.closedOnly ? ["closed"] : ["acked", "replied", "closed", "escalated"]);
+  // v2：可焚正文的只有 closed（D1/D4）。acked/replied/escalated 一律保留正文。
+  const want = new Set<State>(["closed"]);
   const res: BurnSweepResult = {
     dry_run: !opts.apply,
     scanned: 0,
@@ -1340,18 +1349,26 @@ export function markReplied(originalId: string, replyId: string): MessageV2 {
 }
 
 export function ack(sessionId: string, id: string): MessageV2 {
-  const m = mutate(sessionId, id, (x) => {
+  // v2（D1）：ack = **认领**——正文保留、冻结升级时钟。只有 close 才焚正文。
+  // 允许 escalated → acked（认领已升级的旧消息，这是「我接了，别催」的唯一动作）。
+  return mutate(sessionId, id, (x) => {
     if (x.state === "acked") return;
-    if (x.state !== "pending" && x.state !== "delivered") throw new Error(`E_STATE: ${id} 是 ${x.state}，不能 ack`);
+    if (!["pending", "delivered", "escalated"].includes(x.state)) {
+      throw new Error(`E_STATE: ${id} 是 ${x.state}，不能 ack`);
+    }
+    const fromEscalated = x.state === "escalated";
     touchDelivered(x);
     x.state = "acked";
     x.acked_at = now();
-    trace.snapshot("ack", { id, to: "acked", delivered: !!x.delivered_at, exposed: !!x.exposed_at });
-    trace.fact({ event: "acked", msg_id: id, thread_id: x.thread_id, actor: normalizeSessionId(sessionId), to_state: "acked", latency_ms: Math.max(0, Date.now() - Date.parse(x.delivered_at || x.created_at)) });
+    x.ack_kind = "claim";
+    trace.snapshot("ack", { id, to: "acked", delivered: !!x.delivered_at, exposed: !!x.exposed_at, from: fromEscalated ? "escalated" : undefined });
+    trace.fact({
+      event: "acked", msg_id: id, thread_id: x.thread_id,
+      actor: normalizeSessionId(sessionId), to_state: "acked",
+      note: fromEscalated ? "claimed_after_escalation" : undefined,
+      latency_ms: Math.max(0, Date.now() - Date.parse(x.delivered_at || x.created_at)),
+    });
   });
-  // 正文即焚：ack = 这条消息已经被读走，正文不再需要留在盘上（元数据照旧可审计）。
-  // 幂等：重复 ack 走 mutate 的早退，burn 再进一次也不会覆盖首个 burned_at。
-  return burn(m.to.session_id, id, "acked");
 }
 
 /** thread 往返上限（超过就拒绝继续 reply）。 */
@@ -1403,9 +1420,8 @@ export function reply(
       trace.snapshot("reply", { id, reply_id: r.id, to: "replied", hops: r.hops, body_bytes: r.body_bytes });
       trace.fact({ event: "replied", msg_id: id, thread_id: m.thread_id, actor: idNorm, from_state: "acked", to_state: "replied", latency_ms: Math.max(0, Date.now() - Date.parse(m.created_at)) });
     });
-    // 正文即焚：已回复 = 原文已经用过（回复里带着结论），正文不必再留。
-    // 注意：burn 要等 mutate 的锁释放后再拿（withLock 不可重入）。
-    return { reply: r, original: burn(idNorm, id, "replied") };
+    // v2（D4）：reply 不焚原消息正文——回复本身就是处理证据；只有 close 收尾才焚。
+    return { reply: r, original: get(idNorm, id) };
   });
 }
 
@@ -1466,7 +1482,7 @@ export interface StatsOptions {
   by?: "session" | "pair" | "class";
 }
 
-const TERMINAL_STATES = new Set(["replied", "closed"]);
+const TERMINAL_STATES = sem.FINAL_STATES;
 
 function percentile(xs: number[], p: number): number | null {
   if (!xs.length) return null;
@@ -1493,11 +1509,10 @@ const tsOf = (s?: string) => { if (!s) return null; const t = Date.parse(s); ret
 export function stalePending(opts: { now?: Date; olderThanMs?: number } = {}) {
   const nowMs = (opts.now ?? new Date()).getTime();
   const limit = opts.olderThanMs ?? Number(process.env.DIA_MSG_STALE_MS || 30 * 60_000);
-  const terminal = new Set(["replied", "closed", "escalated"]);
   const rows = allMessages().filter((m) => {
     if (m.legacy || m.burned_at || m.exhausted_at) return false;
-    if (terminal.has(m.state)) return false;
-    if (m.delivered_at || m.exposed_at || m.acked_at) return false;
+    if (!sem.isOpen(m) || m.state === "acked") return false; // 认领过的进 claimedNotClosed
+    if (sem.isConsumed(m)) return false;
     const t = tsOf(m.created_at);
     return t !== null && nowMs - t > limit;
   });
@@ -1508,6 +1523,17 @@ export function stalePending(opts: { now?: Date; olderThanMs?: number } = {}) {
     limit_ms: limit,
     ids: rows.slice(0, 10).map((m) => m.id),
   };
+}
+
+/** 认领了但一直没 close/reply 的消息（v2 新增指标：ack=认领之后最需要盯的集合）。 */
+export function claimedNotClosed(opts: { now?: Date } = {}) {
+  const nowMs = (opts.now ?? new Date()).getTime();
+  const rows = allMessages().filter((m) => m.state === "acked" && !m.replied_at && !m.closed_at);
+  const oldest = rows.reduce((acc, m) => {
+    const t = m.acked_at ? Date.parse(m.acked_at) : NaN;
+    return Number.isNaN(t) ? acc : Math.max(acc, nowMs - t);
+  }, 0);
+  return { count: rows.length, oldest_age_ms: oldest, ids: rows.slice(0, 10).map((m) => m.id) };
 }
 
 export function messageStats(opts: StatsOptions = {}) {
@@ -1590,7 +1616,7 @@ export function stats(sessionId: string): { total: number; unread: number; pendi
 export const limits = { MAX_BODY, INLINE_BODY };
 
 /** 超时升级：requires_reply 30min / 其它 4h；只改状态 + 事件，不发正文。 */
-export function escalateDue(opts: { now?: Date; ackTtlMs?: number; ttlMs?: number } = {}): { id: string; session: string; age_ms: number }[] {
+export function escalateDue(opts: { now?: Date; ackTtlMs?: number; ttlMs?: number; ackHoldMs?: number } = {}): { id: string; session: string; age_ms: number }[] {
   const nowMs = (opts.now ?? new Date()).getTime();
   const ackTtl = opts.ackTtlMs ?? Number(process.env.DIA_MSG_ACK_TTL_MS || 30 * 60_000);
   const ttl = opts.ttlMs ?? Number(process.env.DIA_MSG_TTL_MS || 4 * 3600_000);
@@ -1600,21 +1626,18 @@ export function escalateDue(opts: { now?: Date; ackTtlMs?: number; ttlMs?: numbe
     for (const f of listInboxFiles(sid)) {
       const m = readJson<MessageV2>(f);
       if (!m || m.legacy || TERMINAL.includes(m.state) || m.state === "escalated") continue;
-      const created = Date.parse(m.created_at);
-      if (Number.isNaN(created)) continue;
-      const limit = m.requires_reply ? ackTtl : ttl;
-      const age = nowMs - created;
+      const base = sem.escalationBaseMs(m);
+      if (base === null) continue;
+      // 认领过的消息按 ACK_HOLD 计时（ack 是承诺：给认领人一个履约窗口）
+      const ackHold = opts.ackHoldMs ?? Number(process.env.DIA_MSG_ACK_HOLD_MS || 4 * 3600_000);
+      const limit = m.acked_at ? ackHold : m.requires_reply ? ackTtl : ttl;
+      const age = nowMs - base;
       if (age <= limit) continue;
       mutate(sid, m.id, (x) => {
         x.state = "escalated";
         x.escalated_at = now();
-        // 正文即焚：**只有确实送到过**（injected_at 有值）的才焚 —— 升级之后这条已经交给事件流/看板去催了。
-        // 从未送达的消息（injected_at 为空）**保留正文**：否则「没送到 + 30 分钟后正文没了」= 无法人工抢救（P1）。
-        if (x.injected_at && burnBodyInPlace(x, "timeout")) {
-          trace.fact({ event: "burned", msg_id: x.id, thread_id: x.thread_id, actor: "escalate-due", to_state: "escalated", error_code: "timeout" });
-        } else if (!x.injected_at) {
-          trace.snapshot("escalate.keep-body", { id: x.id, reason: "never-injected" });
-        }
+        // v2：升级只改状态 + 催办，**不焚正文**（正文只在 close 时焚）。
+        trace.snapshot("escalate.keep-body", { id: x.id, reason: "v2-only-close-burns" });
         trace.snapshot("escalate", { id: x.id, to: "escalated", age_ms: age, requires_reply: !!x.requires_reply });
         trace.fact({ event: "escalated", msg_id: x.id, thread_id: x.thread_id, actor: "escalate-due", to_state: "escalated", latency_ms: age });
       });

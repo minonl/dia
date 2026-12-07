@@ -80,7 +80,7 @@ const ts = (s?: string) => { if (!s) return null; const t = Date.parse(s); retur
 
 export function boardPath(root?: string): string { return join(root ?? join(paths.diaHome(), "collab"), "state", "board.json"); }
 
-const TERMINAL = new Set(["replied", "closed"]);
+const TERMINAL = new Set(["replied", "closed", "expired"]);
 const SLA_MS: Record<number, number> = { 0: 30 * 60_000, 1: 4 * 3600_000 };
 
 /** 纯计算：扫描消息 → board（不写盘） */

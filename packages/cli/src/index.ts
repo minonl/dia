@@ -915,11 +915,13 @@ async function msgCli(argv: string[]): Promise<number> {
   if (sub === "stale") {
     const mins = Number(flag(args, "--older-than-min") || 30);
     const r = collab.stalePending({ olderThanMs: Math.max(1, mins) * 60_000 });
-    if (asJson) { out(JSON.stringify(r, null, 1)); return has(args, "--check") && r.count > 0 ? 2 : 0; }
+    const claimed = collab.claimedNotClosed({});
+    if (asJson) { out(JSON.stringify({ ...r, claimed }, null, 1)); return has(args, "--check") && (r.count > 0 || claimed.count > 0) ? 2 : 0; }
     out(`stale=${r.count}  oldest=${Math.round(r.oldest_age_ms / 60_000)}min  limit=${mins}min`);
+    out(`claimed=${claimed.count}  oldest=${Math.round(claimed.oldest_age_ms / 60_000)}min（认领后未 close/reply）`);
     if (r.ids.length) out(`ids: ${r.ids.join(", ")}`);
-    if (!r.count) out("（没有卡住的待办）");
-    return has(args, "--check") && r.count > 0 ? 2 : 0;
+    if (!r.count && !claimed.count) out("（没有卡住的待办）");
+    return has(args, "--check") && (r.count > 0 || claimed.count > 0) ? 2 : 0;
   }
   if (sub === "seen") {
     const ids = positional(args);
@@ -959,6 +961,16 @@ async function msgCli(argv: string[]): Promise<number> {
   if (sub === "burn") {
     // 兜底：把已终态且还没焚的消息正文批量焚掉（默认 dry-run；--apply 才写盘；不会自动跑）
     if (has(args, "--apply") && has(args, "--dry-run")) { err("E_USAGE: --dry-run 与 --apply 只能给一个"); return 2; }
+    // v2：单条止血——`dia msg burn <id> --reason acked|closed|...`（敏感正文手动下架）
+    const oneId = positional(args, new Set(["--reason"]))[0];
+    if (oneId) {
+      const reason = String(flag(args, "--reason") || "acked");
+      if (!has(args, "--apply")) { out(`dry-run：将焚 ${oneId}（reason=${reason}）；加 --apply 执行`); return 0; }
+      const found = collab.show(oneId); // 不分收件箱：按 id 全局定位，再按真实收件人焚
+      const burned = collab.burn(found.to.session_id, oneId, reason as any);
+      out(asJson ? JSON.stringify({ id: oneId, burned_at: burned.burned_at, reason }, null, 1) : `已焚 ${oneId}（reason=${reason}）`);
+      return 0;
+    }
     const r = collab.burnTerminal({ closedOnly: has(args, "--closed"), apply: has(args, "--apply") });
     if (asJson) { out(JSON.stringify(r, null, 1)); return 0; }
     out(`${r.dry_run ? "dry-run（未写盘；加 --apply 执行）" : "已焚"}：扫描 ${r.scanned} 条，候选 ${r.candidates.length}，已焚 ${r.burned}，无正文跳过 ${r.no_body}`);
@@ -1427,7 +1439,8 @@ async function collabCli(argv: string[]): Promise<number> {
         const m = /^P([0-3])$/.exec(x); return m ? Number(m[1]) : null;
       }).filter((n): n is number => n !== null);
       const opts = {
-        unread: has(args, "--unread"), all: has(args, "--all"), limit: Number(flag(args, "--limit") || 0),
+        unread: has(args, "--unread"), all: has(args, "--all"), includeAcked: has(args, "--include-acked"),
+        limit: Number(flag(args, "--limit") || 0),
         sort: (flag(args, "--sort") === "arrival" ? "arrival" : "priority") as "arrival" | "priority",
         classes: classes.length ? classes : undefined,
       };

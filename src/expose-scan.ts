@@ -18,7 +18,9 @@ import * as collab from "./collab.ts";
 const require = createRequire(import.meta.url);
 // 指针文本在 DB 里是 JSON 转义的（换行变成字面 `\\n`），`\\b`/lookbehind 都会被那个 `n` 挡住；
 // 直接匹配 `id=m-…`，再由「该 id 是否属于本会话收件箱」过滤误匹配。
-const ID_RE = /id=(m-[a-z0-9]+)/g;
+// 消息 id 形如 `m-mx8ocwxe-6f1417`（含连字符）：只匹配 `[a-z0-9]` 会截断成 `m-mx8ocwxe`，
+// 与收件箱文件名对不上 ⇒ exposed 永远 0（2026-12-07 实测）。
+const ID_RE = /id=(m-[a-z0-9-]+)/g;
 
 export function idsIn(text: string): string[] {
   const out = new Set<string>();

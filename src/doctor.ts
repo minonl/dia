@@ -18,6 +18,7 @@ import * as platforms from "./platforms.ts";
 import * as deps from "./deps.ts";
 import * as paths from "./paths.ts";
 import * as observer from "./observer.ts";
+import * as exposeScan from "./expose-scan.ts";
 import * as collab from "./collab.ts";
 import * as msgEvents from "./msg-events.ts";
 import * as job from "./job.ts";
@@ -339,6 +340,19 @@ function collabInboxCheck(): Check {
     if (reads.length) return { name, status: "ok", detail: `backlog=${st.backlog.count}，24h 内有 ${reads.length} 次读取` };
     return { name, status: "warn", detail: `backlog=${st.backlog.count}（最早 ${Math.round(st.backlog.oldest_age_ms / 3600000)}h）且 24h 无任何读取；开工先 \`dia msg inbox --unread\`` };
   } catch { return { name, status: "ok", detail: "collab 未启用（跳过）" }; }
+}
+
+/** exposed 扫描探针：DB 缺失/查询失败要显式可见（否则 exposed 永远 0 却不报警）。 */
+function collabExposeScanCheck(): Check {
+  const name = "collab.expose_scan";
+  try {
+    const r = exposeScan.scanExposed();
+    if (r.skipped === "sandbox" || r.skipped === "disabled") return { name, status: "ok", detail: `跳过（${r.skipped}）` };
+    if (r.skipped) return { name, status: "warn", detail: `扫描未生效：${r.skipped}` };
+    return { name, status: "ok", detail: `扫描 ${r.scanned_sessions} 个会话，标记 ${r.marked} 条 exposed` };
+  } catch (e: any) {
+    return { name, status: "warn", detail: `扫描异常：${e?.message || e}` };
+  }
 }
 
 /** 认领后一直没 close/reply：ack=认领之后新增的「在办但没结」集合。 */
@@ -716,6 +730,7 @@ export async function run(opts: { persona?: string; core?: boolean } = {}): Prom
   checks.push(collabInboxCheck());
   checks.push(collabStaleCheck());
   checks.push(collabClaimedCheck());
+  checks.push(collabExposeScanCheck());
 
   const wt = join(install, "packages/wt/bin/dia-wt");
   checks.push({ name: "wt", status: existsSync(wt) ? "ok" : "warn", detail: existsSync(wt) ? wt : "dia wt 未安装（npm 包不完整？npm i -g @minonl/dia@latest 重装）" });

@@ -144,6 +144,14 @@ describe("收件箱与指标", () => {
     expect(run(["stale", "--check"]).status).toBe(2);
   }, 20000);
 
+  test("escalated 的内部摘要（不外发）记录催办对象", () => {
+    const id = send();
+    rewrite("ses_b", id, (m) => { m.state = "escalated"; m.escalated_at = new Date().toISOString(); });
+    const d = JSON.parse(run(["digest", "--json"]).stdout);
+    expect(d.count).toBeGreaterThanOrEqual(1);
+    expect(d.targets.some((t: any) => t.id === id && t.recipient === "ses_b")).toBe(true);
+  }, 20000);
+
   test("dia msg burn <id> 单条止血", () => {
     const id = send();
     expect(run(["burn", id]).status).toBe(0); // dry-run

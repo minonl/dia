@@ -67,7 +67,8 @@ export function scanExposed(opts: { now?: Date; dbFile?: string } = {}): ExposeS
   const groups = new Map<string, string[]>();
   for (const m of collab.allMessages()) {
     if (m.legacy || m.exposed_at) continue;
-    if (["replied", "closed", "expired"].includes(m.state)) continue;
+    // 终态也要回填：closed/replied 的消息同样进过模型请求，统计口径需要它（2026-12-08 用户确认）
+    if (m.archived_at) continue;
     const sid = m.to?.session_id;
     if (!sid) continue;
     const arr = groups.get(sid) ?? [];

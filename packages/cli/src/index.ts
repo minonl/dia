@@ -924,6 +924,13 @@ async function msgCli(argv: string[]): Promise<number> {
     if (!r.count && !claimed.count) out("（没有卡住的待办）");
     return has(args, "--check") && (r.count > 0 || claimed.count > 0) ? 2 : 0;
   }
+  if (sub === "digest") {
+    const d = collab.writeEscalationDigest();
+    if (asJson) { out(JSON.stringify(d, null, 1)); return 0; }
+    out(`escalated=${d.count}  oldest=${Math.round(d.oldest_age_ms / 3600000)}h  按 kind=${JSON.stringify(d.by_kind)}`);
+    out("（内部记录，不外发；targets 见 --json）");
+    return 0;
+  }
   if (sub === "seen") {
     const ids = positional(args);
     if (!ids.length) { err("usage: dia msg seen <id…>"); return 2; }

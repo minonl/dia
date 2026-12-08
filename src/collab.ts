@@ -1663,6 +1663,11 @@ export function escalateDue(opts: { now?: Date; ackTtlMs?: number; ttlMs?: numbe
         trace.snapshot("escalate.keep-body", { id: x.id, reason: "v2-only-close-burns" });
         trace.snapshot("escalate", { id: x.id, to: "escalated", age_ms: age, requires_reply: !!x.requires_reply });
         trace.fact({ event: "escalated", msg_id: x.id, thread_id: x.thread_id, actor: "escalate-due", to_state: "escalated", latency_ms: age });
+        // 2026-12-08 用户指令：催办**先不外发**，只留内部记录（谁该被催、为什么）。
+        trace.fact({
+          event: "escalation.notice", msg_id: x.id, thread_id: x.thread_id, actor: "escalate-due",
+          to_state: "escalated", note: `targets=recipient:${x.to.session_id},sender:${x.from.session_id} outbound=disabled`,
+        });
       });
       out.push({ id: m.id, session: sid, age_ms: age });
     }
@@ -1820,8 +1825,38 @@ export function upkeep(opts: { now?: Date; scan?: () => any } = {}): {
   let expired = { scanned: 0, burned: 0 };
   try { expired = expireBodies({ now: opts.now }); } catch { /* ignore */ }
   try { archiveOld({ now: opts.now }); } catch { /* ignore */ }
+  try { writeEscalationDigest({ now: opts.now }); } catch { /* ignore */ }
   const tail = sweepBurn();          // 结尾：把本轮升级/关闭产生的终态一并收掉
   return { retried, escalated, swept: { scanned: head.scanned, burned: head.burned + tail.burned }, expired };
+}
+
+/** 升级摘要（内部记录，不外发）：`state/escalation-digest.json`，供 `dia msg digest` 看「谁该被催」。 */
+export function writeEscalationDigest(opts: { now?: Date } = {}): any {
+  const nowMs = (opts.now ?? new Date()).getTime();
+  const rows = allMessages().filter((m) => m.state === "escalated" && !m.archived_at);
+  const byKind: Record<string, number> = {};
+  let oldest = 0;
+  for (const m of rows) {
+    byKind[m.kind] = (byKind[m.kind] ?? 0) + 1;
+    const t = Date.parse(m.created_at);
+    if (!Number.isNaN(t)) oldest = Math.max(oldest, nowMs - t);
+  }
+  const digest = {
+    generated_at: new Date(nowMs).toISOString(),
+    count: rows.length,
+    oldest_age_ms: oldest,
+    by_kind: byKind,
+    // 每条升级消息「该催谁」——只记录，不发
+    targets: rows.slice(0, 50).map((m) => ({
+      id: m.id, kind: m.kind, subject: m.subject,
+      recipient: m.to.session_id, sender: m.from.session_id,
+      escalated_at: (m as any).escalated_at ?? null,
+    })),
+  };
+  const file = join(root(), "state", "escalation-digest.json");
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify(digest, null, 1) + "\n");
+  return digest;
 }
 
 /** 归档：超过 DIA_MSG_ARCHIVE_MS（默认 365d）的消息打 archived_at，默认列表/统计不再计入。 */

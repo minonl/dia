@@ -6,6 +6,14 @@
 
 （暂无）
 
+## 0.7.0 — 2026-12-08
+
+### feat(msg): 升级内部摘要（不外发）+ exposed 终态回填
+
+- `escalateDue` 升级时写 `escalation.notice` 事件（记录该催收件人/发送方，**不外发**）。
+- `upkeep` 生成 `state/escalation-digest.json`；新增 `dia msg digest [--json]` 查看「谁该被催」。
+- exposed 扫描不再跳过终态消息（closed/replied 也回填），统计口径统一；归档消息仍跳过。
+
 ## 0.6.0 — 2026-12-07
 
 ### feat(msg): 升级只催「需要动作」的消息；默认收件箱过滤 FYI 噪音

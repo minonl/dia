@@ -118,6 +118,20 @@ describe("exposed 扫描（方案 B）", () => {
     expect(readMsg("ses_b", "m-p3").delivered_at).toBeUndefined();
   }, 20000);
 
+  test("终态消息也回填 exposed（closed/replied 统计口径）", () => {
+    seed("ses_b", "m-closed-exposed", { state: "closed" });
+    makeOpencodeDb([
+      { sid: "ses_b", seq: 1, type: "user", data: JSON.stringify({ text: "id=m-closed-exposed-abc123" }) },
+    ]);
+    // 用真实 id 形态
+    const m = JSON.parse(readFileSync(join(root, "collab", "inbox", "ses_b", "m-closed-exposed.json"), "utf8"));
+    m.id = "m-closed-exposed-abc123";
+    writeFileSync(join(root, "collab", "inbox", "ses_b", "m-closed-exposed-abc123.json"), JSON.stringify(m));
+    const r = exposeScan.scanExposed();
+    expect(r.marked).toBe(1);
+    expect(readMsg("ses_b", "m-closed-exposed-abc123").exposed_at).toBeTruthy();
+  }, 20000);
+
   test("DB 缺失 → 降级 skipped=no-db，不抛", () => {
     seed("ses_b", "m-p4");
     process.env.DIA_EXPOSE_DB = join(root, "nope.db");

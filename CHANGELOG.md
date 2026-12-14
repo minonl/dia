@@ -6,6 +6,18 @@
 
 （暂无）
 
+## 0.8.0 — 2026-12-14
+
+### feat(msg): 投递实况探针 + 真 server 零模型 e2e + 收工闸门接线
+
+- **`dia msg probe [<id>|--session] [--json]`**：只读探针，一次查宿主 `session_inbox` 与 `session_message`，
+  输出 `consumed / inbox_resident / exposed / absent` 四态 + 证据 + 下一步；DB 缺失/查询失败显式 `skipped`。
+- **`dia msg status`** 增加「投递实况」行（不再把「入队」读成「送达」）。
+- **`doctor` 新增 `collab.queued_unconsumed`**：仍在宿主收件箱、从未物化的消息聚合。
+- **`scripts/msg-e2e.mjs`**：真 `opencode serve` + 零模型端到端（send → inbox 1 行 → 触发落地 → 历史 1 条 → expose 标记），
+  三态退出码 10 环境不可用 / 11 契约漂移 / 12 dia 坏了；`.github/workflows/msg-e2e.yml` nightly + 手动。
+- **SKILL 收工清单**加 `dia msg stale --check`；`notified=... (queued)` 后追加「未唤醒/未消费」提示。
+
 ## 0.7.0 — 2026-12-08
 
 ### feat(msg): 升级内部摘要（不外发）+ exposed 终态回填

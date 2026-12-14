@@ -110,3 +110,95 @@ export function scanExposed(opts: { now?: Date; dbFile?: string } = {}): ExposeS
   }
   return { skipped: null, scanned_sessions: scanned, marked };
 }
+
+
+export type ProbeState = "consumed" | "inbox_resident" | "exposed" | "absent";
+
+export interface ProbeResult {
+  id: string;
+  session: string;
+  state: ProbeState;
+  /** dia 侧的记录（是否已写 exposed_at / 状态） */
+  exposed_at?: string | null;
+  msg_state?: string | null;
+  /** 宿主侧证据 */
+  inbox?: { row: string; delivery: string; time_created: number; age_ms: number } | null;
+  history?: { seq: number } | null;
+  /** 失败降级原因（DB 不可用等）；非 null 时 state 不可信 */
+  skipped: string | null;
+  next?: string;
+}
+
+/**
+ * 只读探针：一条消息到底走到哪了。
+ * 判据优先级：consumed（历史里有）> inbox_resident（还在宿主收件箱）> exposed（dia 记录过，但已不在当前历史）> absent。
+ * ⚠️ 只读：不写 exposed、不改状态、不投递。
+ */
+export function probeMessage(msg: { id: string; to?: { session_id?: string }; exposed_at?: string; state?: string }, opts: { dbFile?: string; now?: number } = {}): ProbeResult {
+  const sid = String(msg.to?.session_id || "");
+  const nowMs = opts.now ?? Date.now();
+  const base: ProbeResult = {
+    id: msg.id, session: sid, state: "absent",
+    exposed_at: msg.exposed_at ?? null, msg_state: msg.state ?? null,
+    inbox: null, history: null, skipped: null,
+  };
+  if (!sid) return { ...base, skipped: "no-session" };
+  if (process.env.DIA_EXPOSE_SCAN === "0") return { ...base, skipped: "disabled" };
+
+  const dbFile = opts.dbFile || defaultOpencodeDb();
+  if (!existsSync(dbFile)) return { ...base, skipped: "no-db" };
+  let db: any;
+  try { db = openReadonly(dbFile); } catch { return { ...base, skipped: "open-failed" }; }
+  try {
+    const inboxRow = all(db,
+      `select id, payload, delivery, time_created from session_inbox
+        where session_id = ? and payload like ? order by time_created desc limit 1`,
+      sid, `%id=${msg.id}%`)[0];
+    const hist = all(db,
+      `select seq from session_message
+        where session_id = ? and type = 'user' and data like ?
+          and seq > (select coalesce(max(seq), 0) from session_message where session_id = ? and type = 'compaction')
+        order by seq desc limit 1`,
+      sid, `%id=${msg.id}%`, sid)[0];
+    if (hist) {
+      return { ...base, state: "consumed", history: { seq: Number(hist.seq) }, inbox: null };
+    }
+    if (inboxRow) {
+      const tc = Number(inboxRow.time_created) || 0;
+      return {
+        ...base, state: "inbox_resident",
+        inbox: { row: String(inboxRow.id), delivery: String(inboxRow.delivery || ""), time_created: tc, age_ms: tc ? nowMs - tc : 0 },
+        next: `宿主收了但还没跑：\`dia msg deliver ${sid} ${msg.id} --wake\` 或等对方下一次回合`,
+      };
+    }
+    if (msg.exposed_at) return { ...base, state: "exposed" };
+    return { ...base, state: "absent", next: "宿主里没有这条指针（可能被 compaction 清掉 / 目标会话已换 id）" };
+  } catch {
+    return { ...base, skipped: "query-failed" };
+  } finally {
+    try { db.close(); } catch { /* ignore */ }
+  }
+}
+
+/** 聚合：仍在宿主收件箱里（从未物化）的 dia 消息数——给 doctor 用，一次查询。 */
+export function countInboxResident(opts: { dbFile?: string } = {}): { count: number; skipped: string | null; ids: string[] } {
+  if (process.env.DIA_EXPOSE_SCAN === "0") return { count: 0, skipped: "disabled", ids: [] };
+  const dbFile = opts.dbFile || defaultOpencodeDb();
+  if (!existsSync(dbFile)) return { count: 0, skipped: "no-db", ids: [] };
+  let db: any;
+  try { db = openReadonly(dbFile); } catch { return { count: 0, skipped: "open-failed", ids: [] }; }
+  try {
+    const rows = all(db, `select payload from session_inbox where payload like '%id=m-%'`);
+    const ids = new Set<string>();
+    for (const r of rows) for (const id of idsIn(String(r?.payload ?? ""))) ids.add(id);
+    const live = new Set(
+      collab.allMessages().filter((m) => !m.archived_at && !["closed", "replied", "expired"].includes(m.state)).map((m) => m.id),
+    );
+    const hit = [...ids].filter((id) => live.has(id));
+    return { count: hit.length, skipped: null, ids: hit.slice(0, 20) };
+  } catch {
+    return { count: 0, skipped: "query-failed", ids: [] };
+  } finally {
+    try { db.close(); } catch { /* ignore */ }
+  }
+}

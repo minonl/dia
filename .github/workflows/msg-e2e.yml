@@ -1,0 +1,36 @@
+name: msg-e2e
+
+# 真 opencode server 的零模型端到端（2026-12-14）
+# 目的：发现「对宿主数据面的假设」漂移（表/端点/响应形状）。
+#   exit 0  ok
+#   exit 10 环境不可用（runner 装不上 opencode / 起不了 serve）→ 不是 dia 的锅
+#   exit 11 契约漂移（端点/字段变了）
+#   exit 12 dia 坏了
+# 不进 PR 门禁：只在 nightly / 手动跑，失败不阻断合并。
+
+on:
+  schedule:
+    - cron: "0 19 * * *" # 03:00 CST
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: latest }
+      - uses: actions/setup-node@v4
+        with: { node-version: "24" }
+
+      - name: 安装 opencode（尽力而为）
+        run: |
+          npm i -g --allow-scripts=@opencode/cli @opencode/cli || echo "::warning::opencode 安装失败，将按环境不可用处理"
+
+      - run: bun install --frozen-lockfile
+
+      - name: msg e2e（零模型）
+        run: node scripts/msg-e2e.mjs --json

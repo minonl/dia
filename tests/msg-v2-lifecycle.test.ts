@@ -141,6 +141,55 @@ describe("exposed 扫描（方案 B）", () => {
   }, 20000);
 });
 
+describe("投递实况探针（dia msg probe）", () => {
+  test("只在宿主收件箱 → inbox_resident（这就是「回执照像草稿」的形态）", () => {
+    seed("ses_b", "m-q1-aaa111");
+    const { Database } = require("bun:sqlite");
+    const db = new Database(dbFile);
+    db.exec("CREATE TABLE session_inbox (id TEXT, session_id TEXT, type TEXT, payload TEXT, delivery TEXT, enqueued_seq INTEGER, time_created INTEGER);");
+    db.prepare("INSERT INTO session_inbox VALUES (?,?,?,?,?,?,?)").run("row1", "ses_b", "prompt", "id=m-q1-aaa111", "steer", 1, Date.now());
+    db.exec("CREATE TABLE session_message (session_id TEXT, seq INTEGER, type TEXT, data TEXT);");
+    db.close();
+    const r = exposeScan.probeMessage({ id: "m-q1-aaa111", to: { session_id: "ses_b" } });
+    expect(r.state).toBe("inbox_resident");
+    expect(r.inbox?.delivery).toBe("steer");
+    expect(r.next).toContain("deliver");
+  }, 20000);
+
+  test("进了当前历史 → consumed（压过 inbox 残留）", () => {
+    seed("ses_b", "m-q2-bbb222");
+    const { Database } = require("bun:sqlite");
+    const db = new Database(dbFile);
+    db.exec("CREATE TABLE session_inbox (id TEXT, session_id TEXT, type TEXT, payload TEXT, delivery TEXT, enqueued_seq INTEGER, time_created INTEGER);");
+    db.prepare("INSERT INTO session_inbox VALUES (?,?,?,?,?,?,?)").run("row2", "ses_b", "prompt", "id=m-q2-bbb222", "steer", 1, Date.now());
+    db.exec("CREATE TABLE session_message (session_id TEXT, seq INTEGER, type TEXT, data TEXT);");
+    db.prepare("INSERT INTO session_message VALUES (?,?,?,?)").run("ses_b", 5, "user", JSON.stringify({ text: "id=m-q2-bbb222" }));
+    db.close();
+    const r = exposeScan.probeMessage({ id: "m-q2-bbb222", to: { session_id: "ses_b" } });
+    expect(r.state).toBe("consumed");
+    expect(r.history?.seq).toBe(5);
+  }, 20000);
+
+  test("compaction 之前的记录不算 consumed → 退回 inbox/exposed/absent", () => {
+    seed("ses_b", "m-q3-ccc333");
+    const { Database } = require("bun:sqlite");
+    const db = new Database(dbFile);
+    db.exec("CREATE TABLE session_inbox (id TEXT, session_id TEXT, type TEXT, payload TEXT, delivery TEXT, enqueued_seq INTEGER, time_created INTEGER);");
+    db.exec("CREATE TABLE session_message (session_id TEXT, seq INTEGER, type TEXT, data TEXT);");
+    db.prepare("INSERT INTO session_message VALUES (?,?,?,?)").run("ses_b", 1, "user", JSON.stringify({ text: "id=m-q3-ccc333" }));
+    db.prepare("INSERT INTO session_message VALUES (?,?,?,?)").run("ses_b", 2, "compaction", "{}");
+    db.close();
+    const r = exposeScan.probeMessage({ id: "m-q3-ccc333", to: { session_id: "ses_b" }, exposed_at: "2026-12-01T00:00:00Z" });
+    expect(r.state).toBe("exposed");
+  }, 20000);
+
+  test("DB 缺失 → skipped=no-db（状态不可信要显式）", () => {
+    process.env.DIA_EXPOSE_DB = join(root, "missing.db");
+    const r = exposeScan.probeMessage({ id: "m-x", to: { session_id: "ses_b" } });
+    expect(r.skipped).toBe("no-db");
+  }, 20000);
+});
+
 describe("老化回收与归档", () => {
   test("超过保留期 → 焚正文并置 expired（不进 backlog）", () => {
     seed("ses_b", "m-old", { created_at: new Date(Date.now() - 100 * 86400_000).toISOString() });

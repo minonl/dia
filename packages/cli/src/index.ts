@@ -8,6 +8,7 @@ import { resumeCard } from "../../../src/resume.ts";
 import * as persona from "../../../src/persona.ts";
 import * as collab from "../../../src/collab.ts";
 import * as exposeScan from "../../../src/expose-scan.ts";
+import * as msgProbe from "../../../src/expose-scan.ts";
 import * as claims from "../../../src/claims.ts";
 import * as graph from "../../../src/graph.ts";
 import * as graphTui from "../../../src/graph-tui.ts";
@@ -783,9 +784,11 @@ const THREAD_FULL_HINT = "该 thread 已满 3 次往返，请新开线程或转�
 /** 只改名不改语义的别名：直接转给新名字。 */
 function msgOutcome(m: collab.MessageV2, asJson: boolean, extra?: Record<string, unknown>): number {
   const nt = m.notify ? `\tnotified=${m.notify.channel}${m.notify.reason ? `(${m.notify.reason})` : ""}` : "";
+  // queued 的语义提示单独一段，避免破坏既有 `(queued)` 断言
+  const ntHint = m.notify?.reason === "queued" ? `\t未唤醒/未消费` : "";
   out(asJson
     ? JSON.stringify(extra ? { ...m, ...extra } : m, null, 1)
-    : `${m.id}\t${m.thread_id}#${m.seq}\t${m.from.session_id} → ${m.to.session_id}\t${m.kind}\t${m.subject}${nt}`);
+    : `${m.id}\t${m.thread_id}#${m.seq}\t${m.from.session_id} → ${m.to.session_id}\t${m.kind}\t${m.subject}${nt}${ntHint}`);
   return 0;
 }
 
@@ -869,13 +872,15 @@ async function msgCli(argv: string[]): Promise<number> {
     if (!id) { err("usage: dia msg status <id> [--json]"); return 2; }
     try {
       const st = collab.status(id);
-      if (asJson) { out(JSON.stringify(st, null, 1)); return 0; }
+      const probe = msgProbe.probeMessage({ id, to: { session_id: st.to }, exposed_at: st.exposed_at, state: st.state });
+      if (asJson) { out(JSON.stringify({ ...st, probe }, null, 1)); return 0; }
       out(`${st.id}\tstate=${st.state}\tchannel=${st.channel}\tattempts=${st.attempts}${st.exhausted ? `\texhausted=1(${st.exhausted_reason}${st.last_error ? `, ${st.last_error}` : ""})` : ""}`);
       if (st.exhausted) out(`  ⚠ 投递已放弃（${st.exhausted_reason === "ttl" ? "超过 TTL" : "重试次数用尽"}）：正文保留，可人工抢救 dia msg deliver ${st.to} ${st.id} --transport opencode-api --wake`);
       out(`  thread=${st.thread_id}#${st.seq}${st.continued_from ? `\t续接自=${st.continued_from}` : ""}`);
       if (st.refs && Object.keys(st.refs).length) out(`  refs=${Object.entries(st.refs).map(([k, v]) => `${k}=${v}`).join(" ")}`);
       const resumeDisp = st.resume === null ? "-" : `${st.resume}(${st.wake_by})`;
       out(`  kind=${st.kind}\tresume=${resumeDisp}\t${st.from} → ${st.to}`);
+      out(`  投递实况：${probe.state}${probe.skipped ? `（探测降级：${probe.skipped}）` : ""}${probe.next ? `\n    下一步：${probe.next}` : ""}`);
       if (st.next_retry_at) out(`  next_retry_at=${st.next_retry_at}`);
       out(`  subject=${st.subject}`);
       out(`  timeline：`);
@@ -923,6 +928,25 @@ async function msgCli(argv: string[]): Promise<number> {
     if (r.ids.length) out(`ids: ${r.ids.join(", ")}`);
     if (!r.count && !claimed.count) out("（没有卡住的待办）");
     return has(args, "--check") && (r.count > 0 || claimed.count > 0) ? 2 : 0;
+  }
+  if (sub === "probe") {
+    const oneId = positional(args)[0];
+    if (oneId) {
+      const m = collab.show(oneId);
+      const r = msgProbe.probeMessage(m);
+      if (asJson) { out(JSON.stringify(r, null, 1)); return 0; }
+      out(`${r.id}\t${r.state}${r.skipped ? `\t(降级:${r.skipped})` : ""}`);
+      if (r.inbox) out(`  inbox: delivery=${r.inbox.delivery} age=${Math.round(r.inbox.age_ms / 60000)}min`);
+      if (r.history) out(`  history: seq=${r.history.seq}`);
+      if (r.next) out(`  ${r.next}`);
+      return 0;
+    }
+    const sid = flag(args, "--session");
+    const agg = msgProbe.countInboxResident();
+    if (asJson) { out(JSON.stringify(agg, null, 1)); return 0; }
+    out(`inbox_resident=${agg.count}${agg.skipped ? `（探测降级：${agg.skipped}）` : ""}`);
+    if (agg.ids.length) out(`ids: ${agg.ids.join(", ")}`);
+    return 0;
   }
   if (sub === "digest") {
     const d = collab.writeEscalationDigest();
@@ -1528,7 +1552,9 @@ async function collabCli(argv: string[]): Promise<number> {
       if (asJson) out(JSON.stringify(overlaps.length ? { ...m, claim_overlaps: overlaps } : m, null, 1));
       else {
         const nt = m.notify ? `\tnotified=${m.notify.channel}${m.notify.reason ? `(${m.notify.reason})` : ""}` : "";
-        out(`${m.id}\t${m.thread_id}#${m.seq}\t${m.from.session_id} → ${m.to.session_id}\t${m.kind}\t${m.subject}${nt}`);
+  // queued 的语义提示单独一段，避免破坏既有 `(queued)` 断言
+  const ntHint = m.notify?.reason === "queued" ? `\t未唤醒/未消费` : "";
+        out(`${m.id}\t${m.thread_id}#${m.seq}\t${m.from.session_id} → ${m.to.session_id}\t${m.kind}\t${m.subject}${nt}${ntHint}`);
         for (const c of overlaps) out(`  ⚠ claim overlap: ${c.path} 由 ${c.holder} 持有（${c.reason || "no reason"}）`);
       }
       return 0;

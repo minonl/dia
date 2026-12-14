@@ -152,6 +152,15 @@ describe("收件箱与指标", () => {
     expect(d.targets.some((t: any) => t.id === id && t.recipient === "ses_b")).toBe(true);
   }, 20000);
 
+  test("dia msg status 带「投递实况」（不进宿主则显式可见）", () => {
+    const id = send();
+    const r = run(["status", id], { DIA_SESSION_ID: "ses_b" });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("投递实况：");
+    // 测试环境没有真宿主库 → 必须显式降级，而不是假装已送达
+    expect(/absent|inbox_resident|consumed|exposed|no-db|sandbox/.test(r.stdout)).toBe(true);
+  }, 20000);
+
   test("dia msg burn <id> 单条止血", () => {
     const id = send();
     expect(run(["burn", id]).status).toBe(0); // dry-run

@@ -342,6 +342,20 @@ function collabInboxCheck(): Check {
   } catch { return { name, status: "ok", detail: "collab 未启用（跳过）" }; }
 }
 
+/** 仍躺在宿主收件箱、从未物化的 dia 消息（「发了但对方没跑」的聚合视图）。 */
+function collabQueuedUnconsumedCheck(): Check {
+  const name = "collab.queued_unconsumed";
+  try {
+    const r = exposeScan.countInboxResident();
+    if (r.skipped === "sandbox" || r.skipped === "disabled") return { name, status: "ok", detail: `跳过（${r.skipped}）` };
+    if (r.skipped) return { name, status: "warn", detail: `探测降级：${r.skipped}` };
+    if (!r.count) return { name, status: "ok", detail: "没有滞留在宿主收件箱的消息" };
+    return { name, status: "warn", detail: `${r.count} 条仍在宿主收件箱（未物化）；\`dia msg probe --json\` 看清单` };
+  } catch (e: any) {
+    return { name, status: "warn", detail: `探测异常：${e?.message || e}` };
+  }
+}
+
 /** exposed 扫描探针：DB 缺失/查询失败要显式可见（否则 exposed 永远 0 却不报警）。 */
 function collabExposeScanCheck(): Check {
   const name = "collab.expose_scan";
@@ -731,6 +745,7 @@ export async function run(opts: { persona?: string; core?: boolean } = {}): Prom
   checks.push(collabStaleCheck());
   checks.push(collabClaimedCheck());
   checks.push(collabExposeScanCheck());
+  checks.push(collabQueuedUnconsumedCheck());
 
   const wt = join(install, "packages/wt/bin/dia-wt");
   checks.push({ name: "wt", status: existsSync(wt) ? "ok" : "warn", detail: existsSync(wt) ? wt : "dia wt 未安装（npm 包不完整？npm i -g @minonl/dia@latest 重装）" });

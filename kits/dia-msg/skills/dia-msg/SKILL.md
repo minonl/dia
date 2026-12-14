@@ -31,6 +31,8 @@ description: dia 跨会话消息（框架默认能力，单一存储 ~/.dia/coll
 
 ## 收工
 
+- 先跑 `dia msg stale --check`：非 0 说明有「发了但对方没消费 / 认领了没完结」的消息，把 id 贴进收工说明再走。
+
 - `dia msg inbox --unread`；如果还有未读且你没有声明忽略，必须在结束语里写出“还有 N 条未读”。
 - 有交接：`dia out --to <session_id> --subject "..." --body-file <file> --kind handoff`；
   需要对方回复就加 `--requires-reply`。

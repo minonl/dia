@@ -8,8 +8,12 @@
 
 - 钩子改为**先读 stdin 再看目标 ref**：`pre-push` 原来在 `is_main` 时无条件 `exit 1`，
   连"删远端已合并分支"都拦（实测 14 天 251 次真实 push 里，主 checkout 仅 13 次：11 次 `--delete` + 2 次 release 分支）
-- 新默认 `guard.mainCheckoutPush=refs`：只拦 protected 分支（`main/master/develop/dev`）与 tag；
-  `--delete` 与 feature/release 分支放行；`block-all` 保留 0.8.x 行为，`off` 只关推送闸（敏感扫描仍在）
+- 新默认 `guard.mainCheckoutPush=refs`：只拦 protected 分支（含自定义 `defaultBranch`）与 **tag 推送**；
+  `--delete`（含删 tag）与 feature/release 分支放行；`block-all` = 主检出只读（**含 `--delete`**），
+  `off` 只关推送闸（protected 与敏感扫描仍生效）
+- 红队加固：读不出/值非法 → **fail-closed 到 `block-all`** 并告警（不许静默降级）；`adopt --apply`
+  改为**读-合并-写** config（不再抹掉 `guard.*`）；修 bash 3.2 空 stdin（`Everything up-to-date`）
+  的 `unbound variable` 硬失败；修 `$var（` 在部分 locale 下被吞进变量名的 pre-existing 崩溃
 - 钩子体 → `guard-version: 4`（升级后 `dia wt adopt <repo> --apply` 刷新）
 - 回归：`adopt.test.sh` 覆盖 feature 放行 / `--delete` 放行 / tag 拦 / protected 拦 / `block-all` / `off`
 

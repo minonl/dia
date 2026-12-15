@@ -271,44 +271,95 @@ rm -f "$WL"
 
 # ── #316：主 checkout 的推送按「目标 ref」判定，不再一律拦 ──────────────────────
 # 判据：删远端已合并分支 / 推 feature 分支 → 放行；protected 分支 / tag → 仍拦；
-#       guard.mainCheckoutPush=block-all 恢复 0.8.x 行为，off 只关推送闸（敏感扫描仍在）。
+#       guard.mainCheckoutPush=block-all 恢复 0.8.x 行为（且含 --delete），off 只关推送闸。
+# ⚠️ 用例一律用**唯一的远端分支名**：重复 push 同一 ref 会因「Everything up-to-date」不触发
+#    pre-push（假绿/假红都出现过），这也是红队点出的测试盲区。
+set_policy() { python3 - "$R/.git/dia/config.json" "$1" <<'PYPOL'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d.setdefault("guard",{})["mainCheckoutPush"]=sys.argv[2]
+json.dump(d,open(p,"w"),ensure_ascii=False,indent=1)
+PYPOL
+}
+git -C "$R" checkout -q main 2>/dev/null || true
+set_policy refs
 git -C "$R" checkout -q -b feat/mainpush
 echo mp > "$R/mainpush.txt"; git -C "$R" add mainpush.txt; git -C "$R" commit -qm mainpush --no-verify >/dev/null 2>&1
+
 : > "$TD/p316.err"
-git -C "$R" push -q origin feat/mainpush >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
+git -C "$R" push -q origin feat/mainpush:refs/heads/feat/mp-a >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
 if [ "$rc" = 0 ]; then ok "主 checkout 推 feature 分支放行（#316）"; else bad "主 checkout 推 feature 分支被拦（$rc）"; head -3 "$TD/p316.err" | sed 's/^/     | /'; fi
+
 : > "$TD/p316.err"
-git -C "$R" push -q origin --delete feat/mainpush >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
+git -C "$R" push -q origin --delete feat/mp-a >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
 if [ "$rc" = 0 ]; then ok "主 checkout 删远端分支放行（#316）"; else bad "主 checkout 删远端分支被拦"; head -3 "$TD/p316.err" | sed 's/^/     | /'; fi
+
 git -C "$R" tag t316 2>/dev/null
 : > "$TD/p316.err"
 git -C "$R" push -q origin t316 >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
 if [ "$rc" -ne 0 ] && grep -q '禁止直接 push tag' "$TD/p316.err"; then ok "主 checkout 推 tag 仍拦（#316）"; else bad "主 checkout 推 tag 未拦"; fi
 : > "$TD/p316.err"
+git -C "$R" push -q origin --delete refs/tags/t316 >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
+if [ "$rc" = 0 ]; then ok "主 checkout 删远端 tag 放行（无内容、不触发发布）"; else bad "主 checkout 删远端 tag 被拦"; head -3 "$TD/p316.err" | sed 's/^/     | /'; fi
+
+: > "$TD/p316.err"
 git -C "$R" push -q origin feat/mainpush:refs/heads/main >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
 if [ "$rc" -ne 0 ] && grep -q 'protected' "$TD/p316.err"; then ok "主 checkout 推 protected 分支仍拦（#316）"; else bad "protected 分支未拦（$rc）"; fi
-python3 - "$R/.git/dia/config.json" block-all <<'PYPOL'
-import json,sys
-p=sys.argv[1]; d=json.load(open(p)); d.setdefault("guard",{})["mainCheckoutPush"]=sys.argv[2]
-json.dump(d,open(p,"w"),ensure_ascii=False,indent=1)
-PYPOL
+
+# block-all：主检出只读（含 --delete，红队 high#2）
+set_policy refs
+git -C "$R" push -q origin feat/mainpush:refs/heads/feat/mp-b >/dev/null 2>&1 || true
+set_policy block-all
 : > "$TD/p316.err"
-git -C "$R" push -q origin feat/mainpush >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
+git -C "$R" push -q origin feat/mainpush:refs/heads/feat/mp-c >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
 if [ "$rc" -ne 0 ] && grep -q 'block-all' "$TD/p316.err"; then ok "config=block-all 恢复 0.8.x 行为（#316 兼容开关）"; else bad "block-all 开关未生效（$rc）"; fi
-python3 - "$R/.git/dia/config.json" off <<'PYPOL'
-import json,sys
-p=sys.argv[1]; d=json.load(open(p)); d.setdefault("guard",{})["mainCheckoutPush"]=sys.argv[2]
-json.dump(d,open(p,"w"),ensure_ascii=False,indent=1)
-PYPOL
-git -C "$R" checkout -q -b feat/mainpush2
 : > "$TD/p316.err"
-git -C "$R" push -q origin feat/mainpush2 >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
-if [ "$rc" = 0 ]; then ok "config=off 关闭推送闸（敏感扫描仍在）"; else bad "config=off 仍拦推送"; head -3 "$TD/p316.err" | sed 's/^/     | /'; fi
-python3 - "$R/.git/dia/config.json" refs <<'PYPOL'
-import json,sys
-p=sys.argv[1]; d=json.load(open(p)); d.setdefault("guard",{})["mainCheckoutPush"]=sys.argv[2]
-json.dump(d,open(p,"w"),ensure_ascii=False,indent=1)
-PYPOL
+git -C "$R" push -q origin --delete feat/mp-b >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
+if [ "$rc" -ne 0 ]; then ok "block-all 下 --delete 也被拦（主检出只读无洞）"; else bad "block-all 下 --delete 仍放行（与文档矛盾）"; fi
+
+# 自定义默认分支（trunk）同样受保护（红队 high#3）
+RT="$TD/r-trunk"; mkdir -p "$RT"
+git -C "$RT" init -q -b trunk; git -C "$RT" config user.email t@example.com; git -C "$RT" config user.name t
+echo a > "$RT/a.txt"; git -C "$RT" add -A; git -C "$RT" commit -qm init
+BRT="$TD/remote-trunk.git"; git init -q --bare "$BRT"
+git -C "$RT" remote add origin "$BRT"
+git --git-dir="$BRT" fetch -q "$RT" trunk:trunk
+bash "$WT" adopt "$RT" --apply --default-branch trunk >/dev/null 2>&1 || bad "夹具：adopt trunk 仓失败"
+git -C "$RT" checkout -q -b feat/tpush
+echo t > "$RT/t.txt"; git -C "$RT" add t.txt; git -C "$RT" commit -qm t --no-verify >/dev/null 2>&1
+: > "$TD/p316b.err"
+git -C "$RT" push -q origin feat/tpush:refs/heads/trunk >"$TD/p316b.out" 2>"$TD/p316b.err"; rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'protected' "$TD/p316b.err"; then ok "自定义默认分支 trunk 仍受保护（#316 红队 high#3）"; else bad "自定义默认分支可被直推（$rc）"; head -3 "$TD/p316b.err" | sed 's/^/     | /'; fi
+
+# 非法策略值 → fail-closed 到 block-all 并告警（红队 high#4，不许静默降级）
+git -C "$R" checkout -q main 2>/dev/null || true
+set_policy Block-All
+: > "$TD/p316.err"
+git -C "$R" push -q origin feat/mainpush:refs/heads/feat/mp-d >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'fail-closed' "$TD/p316.err"; then ok "非法策略值 fail-closed（不静默降级）"; else bad "非法策略值被静默当作 refs（$rc）"; head -3 "$TD/p316.err" | sed 's/^/     | /'; fi
+set_policy refs
+
+# 重复 adopt 不得抹掉 guard.*（红队 high#5）
+bash "$WT" adopt "$R" --apply >/dev/null 2>&1
+if python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));sys.exit(0 if (d.get("guard") or {}).get("mainCheckoutPush")=="refs" else 1)' "$R/.git/dia/config.json"; then
+  ok "重复 adopt 保留 guard.mainCheckoutPush（#316 红队 high#5）"
+else bad "adopt 覆写丢掉了 guard.mainCheckoutPush"; fi
+
+# 空 stdin（Everything up-to-date）+ 系统 bash 3.2 不得 unbound variable 硬失败（红队 high#1）
+: > "$TD/p316.empty"
+( cd "$R" && PATH=/usr/bin:/bin DIA_WT_HOOK_NAME=pre-push bash "$R/.git/dia/hooks/pre-push" < /dev/null >/dev/null 2>"$TD/p316.empty" ); rc=$?
+if [ "$rc" = 0 ] && ! grep -q 'unbound variable' "$TD/p316.empty"; then ok "空 stdin + 系统 bash：不崩（bash 3.2 空数组）"; else bad "空 stdin 触发 unbound variable（rc=$rc）"; head -3 "$TD/p316.empty" | sed 's/^/     | /'; fi
+
+# off 只关推送闸，敏感扫描仍生效（红队 medium）
+rm -f "$WL"
+printf '# 词表\n%s\n' "$TOKEN" > "$WL"
+set_policy off
+git -C "$R" checkout -q -b feat/scantest
+printf 'tok=%s\n' "$TOKEN" > "$R/scan-tok.txt"; git -C "$R" add scan-tok.txt; git -C "$R" commit -qm st --no-verify >/dev/null 2>&1
+: > "$TD/p316.err"
+git -C "$R" push -q origin feat/scantest:refs/heads/feat/mp-e >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'private-wordlist' "$TD/p316.err"; then ok "policy=off 时敏感扫描仍拦（只关推送闸）"; else bad "policy=off 把敏感扫描也短路了（$rc）"; fi
+rm -f "$WL"
+set_policy refs
 git -C "$R" checkout -q main 2>/dev/null || true
 
 # adopt --all

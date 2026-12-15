@@ -1362,8 +1362,29 @@ def=""
 push_policy="refs"
 if [ "$adopted" = 1 ]; then
   def="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("defaultBranch") or "")' "$cfg" 2>/dev/null || true)"
-  # 主 checkout 的推送策略（#316）：refs（默认）/ block-all（0.8.x 兼容）/ off
-  push_policy="$(python3 -c 'import json,sys;g=(json.load(open(sys.argv[1])).get("guard") or {});v=str(g.get("mainCheckoutPush") or "refs");print(v if v in ("refs","block-all","off") else "refs")' "$cfg" 2>/dev/null || echo refs)"
+  # 主 checkout 的推送策略（#316）：refs（默认）/ block-all（主检出只读）/ off（只关推送闸）
+  # ⚠️ 读不出/值非法时**不得静默回落 refs**（配置闸门静默降级 = 把只读仓悄悄放开）：
+  #    无 guard 键（adopt 老仓）→ refs；有键但解析失败/值不认识 → fail-closed 到 block-all + 告警。
+  push_policy="$(python3 -c 'import json,sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    print("ERR"); raise SystemExit(0)
+g = d.get("guard")
+if g is None:
+    print("refs"); raise SystemExit(0)
+if not isinstance(g, dict):
+    print("ERR"); raise SystemExit(0)
+v = g.get("mainCheckoutPush")
+if v is None:
+    print("refs"); raise SystemExit(0)
+v = str(v).strip()
+print(v if v in ("refs", "block-all", "off") else "ERR")' "$cfg" 2>/dev/null | tail -1)"
+  case "${push_policy:-}" in
+    refs|block-all|off) ;;
+    *) push_policy="block-all"
+       echo "[dia-wt] ⚠️ 读不出 guard.mainCheckoutPush（config 解析失败 / python3 不可用 / 值非法）—— 已 fail-closed 为 block-all；合法值：refs | block-all | off" >&2 ;;
+  esac
 fi
 prot=" main master develop dev $def "
 prot="${prot//  / }"
@@ -1561,41 +1582,52 @@ if [ "$adopted" = 1 ]; then
       #   「删远端已合并分支 / 推 feature 分支 / 推 tag」——按 cwd 一刀切会把合法的清理动作也拦掉，
       #   用户只能 `--no-verify` 或改走 API，反而把护栏训练成"遇到就绕"。
       # 策略见 guard.mainCheckoutPush（在 config.json）：
-      #   refs（默认）：主 checkout 只拦 protected 分支与 tag；`--delete` 与 feature/release 分支放行
-      #   block-all   ：主 checkout 一律不推（0.8.x 行为，兼容开关）
-      #   off         ：不拦（敏感扫描仍然生效）
+      #   refs（默认）：主 checkout 只拦 protected 分支与 tag 推送；`--delete`（含删 tag）与
+      #                 feature/release 分支放行
+      #   block-all   ：主 checkout **一律不推**（含 `--delete`；0.8.x 行为，兼容开关）
+      #   off         ：只关「主 checkout 推送闸」；protected 分支与敏感扫描仍然生效
       push_lines=()
       while IFS= read -r line; do push_lines+=("$line"); done
+      # bash 3.2（macOS 自带）+ set -u 下 "${arr[@]}" 对空数组会报 unbound variable（git 对
+      # 「Everything up-to-date」也会调 pre-push，stdin 为空）→ 一律先判数量再展开。
+      push_count=${#push_lines[@]}
       wt_zero=0000000000000000000000000000000000000000
-      for line in "${push_lines[@]}"; do
-        read -r _lr ls rr rs <<<"$line"
-        [ -n "${rr:-}" ] || continue
-        wt_deleted=0
-        case "${ls:-}" in ''|"$wt_zero") wt_deleted=1 ;; esac
-        # ① protected 分支：任何 checkout 都不许直推（含删除）
-        case "$rr" in
-          refs/heads/main|refs/heads/master|refs/heads/develop|refs/heads/dev)
-            echo "[dia-wt] 禁止直接 push ${rr#refs/heads/}（protected）；请走 MR" >&2; exit 1 ;;
-        esac
-        # ② 主 checkout 上的 tag 推送：会触发发布链路，仍拦（工位在 worktree）
-        if [ "$is_main" = 1 ] && [ "$push_policy" != "off" ]; then
+      if [ "$push_count" -gt 0 ]; then
+        for line in "${push_lines[@]}"; do
+          read -r _lr ls rr rs <<<"$line"
+          [ -n "${rr:-}" ] || continue
+          wt_deleted=0
+          case "${ls:-}" in ''|"$wt_zero") wt_deleted=1 ;; esac
+          # ① protected 分支：任何 checkout 都不许直推（含删除）。
+          #    判定用 ${prot}（含 config.defaultBranch）—— 自定义默认分支（trunk/release/…）同样受保护，
+          #    与 pre-commit 的 $prot 口径一致（否则「默认分支能推但不能提交」自相矛盾）。
           case "$rr" in
-            refs/tags/*)
-              echo "[dia-wt] 主 checkout 禁止直接 push tag（会触发发布链路）：$rr —— 请到 worktree 里推" >&2
-              exit 1 ;;
+            refs/heads/*)
+              wt_bn="${rr#refs/heads/}"
+              case "$prot" in
+                *" $wt_bn "*) echo "[dia-wt] 禁止直接 push ${wt_bn}（protected）；请走 MR" >&2; exit 1 ;;
+              esac ;;
           esac
-        fi
-        # ③ 主 checkout 的 block-all 兼容开关（0.8.x 行为：缺省时代码路径不变）
-        if [ "$is_main" = 1 ] && [ "$push_policy" = "block-all" ] && [ "$wt_deleted" = 0 ]; then
-          echo "[dia-wt] 主 checkout 禁止直接 push（guard.mainCheckoutPush=block-all）；请走 worktree 分支 + MR" >&2
-          exit 1
-        fi
-        [ -n "${ls:-}" ] || continue
-        wt_guard_scan "$ls" "${rs:-}" || exit 1
-      done ;;
+          if [ "$is_main" = 1 ] && [ "$push_policy" = "block-all" ]; then
+            # 最严档位：主 checkout 一律不推（含 --delete），与文档「主检出只读」一致
+            echo "[dia-wt] 主 checkout 禁止直接 push（guard.mainCheckoutPush=block-all）；请走 worktree 分支 + MR" >&2
+            exit 1
+          fi
+          # ② 主 checkout 上的 tag **推送**：会触发发布链路，仍拦；删 tag（--delete）无内容、不触发，放行
+          if [ "$is_main" = 1 ] && [ "$push_policy" != "off" ] && [ "$wt_deleted" = 0 ]; then
+            case "$rr" in
+              refs/tags/*)
+                echo "[dia-wt] 主 checkout 禁止直接 push tag（会触发发布链路）：$rr —— 请到 worktree 里推" >&2
+                exit 1 ;;
+            esac
+          fi
+          [ -n "${ls:-}" ] || continue
+          wt_guard_scan "$ls" "${rs:-}" || exit 1
+        done
+      fi ;;
     post-checkout)
       if [ "$is_main" = 1 ] && [[ "$prot" != *" $branch "* ]]; then
-        echo "[dia-wt] 提示：主 checkout 当前在 $branch（建议回到默认分支）" >&2
+        echo "[dia-wt] 提示：主 checkout 当前在 ${branch}（建议回到默认分支）" >&2
       fi ;;
   esac
 fi
@@ -1605,7 +1637,7 @@ fi
 if [ "${DIA_WT_IN_MANAGER_HOOK:-0}" = "1" ]; then exit 0; fi
 orig="$common/hooks/$name"
 if [ -x "$orig" ] && [ "$orig" != "$0" ]; then
-  if [ "$name" = "pre-push" ] && [ ${#push_lines[@]} -gt 0 ]; then
+  if [ "$name" = "pre-push" ] && [ "${push_count:-0}" -gt 0 ]; then
     printf '%s\n' "${push_lines[@]}" | "$orig" "$@"
     exit $?
   fi
@@ -1822,19 +1854,27 @@ RC
         git -C "$repo" config --local --unset core.hooksPath 2>/dev/null || true
         echo "[dia-wt] 清理失效的本地 core.hooksPath（$prev 已不存在）" >&2
       else
-        echo "[dia-wt] ⚠️ 本仓仍设有 core.hooksPath=$prev（会覆盖管理器钩子），请确认后移除" >&2
+        echo "[dia-wt] ⚠️ 本仓仍设有 core.hooksPath=${prev}（会覆盖管理器钩子），请确认后移除" >&2
       fi
     fi
     python3 - "$cfg" "$repo" "$def" "$template" "$prev" <<'PYG'
-import json, sys, datetime
+import json, sys, datetime, os
 cfg, repo, br, tmpl, prev = sys.argv[1:6]
-json.dump({
+data = {}
+if os.path.exists(cfg):
+    try:
+        data = json.load(open(cfg)) or {}
+    except Exception:
+        data = {}
+# 只更新自己拥有的字段，**保留未知键**（guard.mainCheckoutPush 等用户策略不能被 adopt 抹掉）
+data.update({
   "schema": 2, "repo": repo, "defaultBranch": br, "template": tmpl,
   "hooksManager": "simple-git-hooks", "hooksPrevious": prev or None,
   "adoptedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-}, open(cfg, "w"), ensure_ascii=False, indent=1)
+})
+json.dump(data, open(cfg, "w"), ensure_ascii=False, indent=1)
 PYG
-    echo "adopted：$repo（hook manager = simple-git-hooks；守卫经 SIMPLE_GIT_HOOKS_RC 注入）"
+    echo "adopted：${repo}（hook manager = simple-git-hooks；守卫经 SIMPLE_GIT_HOOKS_RC 注入）"
     return 0
   fi
 
@@ -1842,13 +1882,20 @@ PYG
   # 若该仓已有**别人**的本地 hooksPath（husky/.githooks 等），不抢占：只报告，交由转为 simple-git-hooks 处理。
   if [ -n "$prev" ] && [ "$prev" != "$hooksdir" ]; then
     python3 - "$cfg" "$repo" "$def" "$template" "$prev" <<'PYG'
-import json, sys, datetime
+import json, sys, datetime, os
 cfg, repo, br, tmpl, prev = sys.argv[1:6]
-json.dump({
+data = {}
+if os.path.exists(cfg):
+    try:
+        data = json.load(open(cfg)) or {}
+    except Exception:
+        data = {}
+data.update({
   "schema": 2, "repo": repo, "defaultBranch": br, "template": tmpl,
   "hooksManager": "external", "hooksPrevious": prev,
   "adoptedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-}, open(cfg, "w"), ensure_ascii=False, indent=1)
+})
+json.dump(data, open(cfg, "w"), ensure_ascii=False, indent=1)
 PYG
     echo "[dia-wt] ⚠️ $repo 的 core.hooksPath=$prev 由其它管理器管理，未接管（守卫不生效）；建议改用 simple-git-hooks（见 docs/worktree.md）" >&2
     return 0
@@ -1865,16 +1912,24 @@ PYG
   wt_write_hook "$hooksdir" post-checkout "$def" "$chain"
   git -C "$repo" config --local core.hooksPath "$hooksdir"
   python3 - "$cfg" "$repo" "$def" "$template" "$prev" "$chain" <<'PYG'
-import json, sys, datetime
+import json, sys, datetime, os
 cfg, repo, br, tmpl, prev, chain = sys.argv[1:7]
-json.dump({
+data = {}
+if os.path.exists(cfg):
+    try:
+        data = json.load(open(cfg)) or {}
+    except Exception:
+        data = {}
+# 只更新自己拥有的字段，保留 guard.* 等用户策略
+data.update({
   "schema": 2, "repo": repo, "defaultBranch": br, "template": tmpl,
   "hooksManager": "local", "hooksPath": cfg.rsplit("/",1)[0] + "/hooks",
   "hooksPrevious": prev or None, "hooksChain": chain,
   "adoptedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-}, open(cfg, "w"), ensure_ascii=False, indent=1)
+})
+json.dump(data, open(cfg, "w"), ensure_ascii=False, indent=1)
 PYG
-  echo "adopted：$repo（守卫 = 仓库本地钩子 $hooksdir）"
+  echo "adopted：${repo}（守卫 = 仓库本地钩子 $hooksdir）"
   return 0
   # 保留首次 adopt 记下的 hooksPrevious（重复 apply 时 prev 已是我们自己的 hooksdir）
   local savedPrev=""
@@ -1885,20 +1940,26 @@ PYG
   [ -n "$chain" ] || chain="$common/hooks"
   [ -f "$cfg" ] && cp "$cfg" "$cfgdir/config.json.bak.$(date +%s)"
   python3 - "$cfg" "$repo" "$def" "$template" "$hooksdir" "$prev" "$chain" <<'PY'
-import json, sys, datetime
+import json, sys, datetime, os
 cfg, repo, br, tmpl, hooks, prev, chain = sys.argv[1:8]
-data = {
+data = {}
+if os.path.exists(cfg):
+    try:
+        data = json.load(open(cfg)) or {}
+    except Exception:
+        data = {}
+data.update({
   "schema": 1, "repo": repo, "defaultBranch": br, "template": tmpl,
   "hooksPath": hooks, "hooksPrevious": prev or None, "hooksChain": chain,
   "adoptedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-}
+})
 json.dump(data, open(cfg, "w"), ensure_ascii=False, indent=1)
 PY
   wt_write_hook "$hooksdir" pre-commit "$def" "$chain"
   wt_write_hook "$hooksdir" pre-push "$def" "$chain"
   wt_write_hook "$hooksdir" post-checkout "$def" "$chain"
   git -C "$repo" config --local core.hooksPath "$hooksdir"
-  echo "adopted：$repo（hooksPath=$hooksdir）"
+  echo "adopted：${repo}（hooksPath=$hooksdir）"
 }
 
 cmd_doctor() {
@@ -2034,7 +2095,7 @@ cmd_gate() {
   [ -z "$(git -C "$wt" status --porcelain)" ] || { echo "gate FAIL: worktree 有未提交改动"; return 1; }
   local ahead; ahead="$(git -C "$wt" rev-list --count "origin/${def}..HEAD" 2>/dev/null || echo 0)"
   [ "$ahead" -gt 0 ] || { echo "gate FAIL: 相对 origin/${def} 没有提交"; return 1; }
-  echo "gate OK：$feature（ahead origin/${def} = $ahead）"
+  echo "gate OK：${feature}（ahead origin/${def} = $ahead）"
 }
 
 

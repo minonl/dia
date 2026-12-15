@@ -18,22 +18,6 @@
 - 回归：`packages/job/tests/linux.test.sh` 新增 adopt 组（完整 unit / socket / timer / `--unit` 单独用 /
   缺值不死循环 / status / doctor / takeover / uninstall adopted），Linux 上 84 条全绿；
   macOS 上 `com.x.y`、含空格、`@`、非 ASCII 的 label 行为与旧版一致（无回归）
-### fix(job): `job adopt` 支持登记任意 systemd unit（#273）
-
-- 旧实现把参数当 name 拼 `local.dia-job-<name>.service`，探测不到真 unit；传 `x.service` 时还会把
-  `.service` 当后缀剥掉、注册出名为 `service` 的脏键（`list` 显示 absent/not-running，误导）
-- 现在接受完整 unit 名（`dws-hub.service` / `dws-hub.timer`）或 `--unit <unit>` / `--label <label>`：
-  登记键 = unit 去后缀，`label` 不带后缀（`list`/`status`/`selfcheck` 按真 unit 探测）；
-  非法名字 fail-fast（不再写脏键）
-- 红队加固（两轮）：`.socket/.path/.mount/…` 等后缀同样按完整 unit 处理；选项缺值 fail-fast（原 `shift 2`
-  缺值会死循环）；`--unit/--label` 可单独使用；`--label` 在 systemd 下明确报错（不再静默吞）；
-  `.timer` 与 `--type` 冲突报错、`type` 按后缀回填；`status`/`doctor` 改用 registry label 探测真 unit；
-  `uninstall` 对 adopted 条目只删登记（不再可能删掉对方 unit）；adopt 覆盖非 adopted 条目需 `--takeover`
-- 回归：`packages/job/tests/linux.test.sh` 新增 adopt 组（完整 unit / socket / timer / `--unit` 单独用 /
-  缺值不死循环 / status / doctor / takeover / uninstall adopted），Linux 上 84 条全绿；
-  macOS 上 `com.x.y`、含空格、`@`、非 ASCII 的 label 行为与旧版一致（无回归）
-
-
 ### feat(wt): `prune-merged --remote` —— 给「远端分支清理」一个正规出口（#316）
 
 - `dia wt prune-merged --remote [--apply] [--no-fetch]`：删「已并入 `origin/<default>`」的**远端**分支

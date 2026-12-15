@@ -102,9 +102,11 @@ run adopt "" >/dev/null 2>&1; rc=$?
 : > "$SVC_DIR/opt.service"
 run adopt --unit opt.service >/dev/null 2>&1
 [ "$(reg_field opt backend)" = systemd ] && ok "adopt --unit 单独使用可用" || bad "adopt --unit 单独使用失败"
-# 缺值不得死循环（红队 high#3：shift 2 缺值 → while 永真）
-timeout 5 bash -c "$(declare -f run >/dev/null; true)" 2>/dev/null || true
-( run adopt x --unit >/dev/null 2>&1 ); rc=$?
+# 缺值不得死循环（红队 high#3：shift 2 缺值 → while 永真）—— 用 timeout 兜住，回归时变红而不是挂死
+timeout 5 env HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" DIA_JOB_ROOT="$ROOT_DIR" \
+  DIA_JOB_CRONTAB_BIN="$FAKE/crontab" DIA_JOB_SYSTEMCTL_BIN="$FAKE/systemctl" PATH="$FAKE:$PATH" \
+  "$JOB" adopt x --unit >/dev/null 2>&1; rc=$?
+[ "$rc" = 124 ] && rc=124
 [ "$rc" = 2 ] && ok "选项缺值 fail-fast（rc=2，不死循环）" || bad "选项缺值未拒绝（rc=$rc，可能死循环）"
 
 # socket 等其它 unit 后缀也按「完整 unit」处理（红队 high#4）
@@ -112,6 +114,11 @@ timeout 5 bash -c "$(declare -f run >/dev/null; true)" 2>/dev/null || true
 run adopt pkg.socket >/dev/null 2>&1
 [ "$(reg_field pkg backend)" = systemd ] && ok "adopt pkg.socket → name=pkg（不再产生 socket 脏键）" || bad "socket 后缀仍产生脏键"
 [ -z "$(reg_field socket backend)" ] && ok "无 'socket' 脏键" || bad "出现 socket 脏键"
+# P1-A：socket 后缀也必须是「真探测」——造一个 active 的 socket unit，list 不得是 absent
+: > "$SVC_STATE_DIR/pkg.socket"
+out="$(run list 2>&1)"
+printf '%s' "$out" | grep -E '· pkg +\[' | grep -qv 'absent' && ok "socket unit 按真 unit 探测（非 absent）" \
+  || bad "socket 仍显示 absent（unit 未持久化？）：$(printf '%s' "$out" | grep 'pkg' | tr '\n' ' ')"
 
 # timer 分支（红队 high#4 / medium#14）
 : > "$SVC_DIR/wait.timer"
@@ -138,6 +145,18 @@ run adopt same.service --type service >/dev/null 2>&1; rc=$?
 [ "$rc" = 2 ] && ok "adopt 覆盖非 adopted 条目被拒（防孤儿 crontab）" || bad "adopt 静默覆盖了 install 条目（rc=$rc）"
 run adopt same.service --type service --takeover >/dev/null 2>&1; rc=$?
 [ "$rc" = 0 ] && ok "adopt --takeover 可显式接管" || bad "--takeover 未生效（rc=$rc）"
+
+# P1-B：takeover 跨 backend 必须卸掉旧载体（否则留下「隐形仍在跑」的 cron 任务）
+run install tk --cmd 'echo tk' --interval 600 --allow-unstable --desc 'takeover 夹具' >/dev/null 2>&1
+grep -q '# dia-job:tk' "$CRON_TABLE" && ok "夹具：tk 已在 crontab" || bad "夹具：tk 未进 crontab"
+run adopt tk.service --type service --takeover >/dev/null 2>&1
+grep -q '# dia-job:tk' "$CRON_TABLE" && bad "takeover 后旧 crontab 条目仍在（隐形任务）" || ok "takeover 跨 backend 卸掉旧 crontab 条目"
+
+# P2-C：cron 型 adopted 且 crontab 无条目 → doctor 只警告（与 selfcheck 同口径）
+run adopt cronjob --label com.my.cron >/dev/null 2>&1
+out="$(run doctor 2>&1)"; rc=$?
+printf '%s' "$out" | grep -q '✗ cronjob' && bad "doctor 把 adopted cron 判失败" || ok "doctor 对 adopted cron 只警告"
+[ "$rc" = 0 ] && ok "doctor rc=0（adopted cron 不判失败）" || bad "doctor rc=$rc"
 
 # uninstall adopted：只删登记，不动对方 unit（红队 medium#6）
 : > "$SVC_DIR/foreign.service"

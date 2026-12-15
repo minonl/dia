@@ -69,6 +69,17 @@ jobs:
       - if: needs.changes.outputs.code == 'true'
         run: pnpm --filter @dia/kb test
       # job 测试两端都跑（2026-10-30：Linux 后端落地，linux.test.sh 在非 Linux 上自动跳过）
+      # wt 的守卫/清理全是 bash 脚本，回归在 packages/wt/tests/*.test.sh ——
+      # 之前**没有任何 CI 跑到它们**（「多少条全绿」只是手工跑）。这里纳入闸口；
+      # macOS runner 同时覆盖 bash 3.2 语义。
+      - if: needs.changes.outputs.code == 'true'
+        run: |
+          set -euo pipefail
+          for t in packages/wt/tests/*.test.sh; do
+            echo "── $t"
+            bash "$t" > /tmp/wt-test.log 2>&1 || { cat /tmp/wt-test.log; exit 1; }
+            tail -1 /tmp/wt-test.log
+          done
       - if: needs.changes.outputs.code == 'true'
         run: pnpm --filter @dia/job test
       - if: needs.changes.outputs.code == 'true'

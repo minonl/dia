@@ -4,6 +4,23 @@
 
 ## Unreleased
 
+### feat(wt): `prune-merged --remote` —— 给「远端分支清理」一个正规出口（#316）
+
+- `dia wt prune-merged --remote [--apply] [--no-fetch]`：删「已并入 `origin/<default>`」的**远端**分支
+- 走 GitLab API（`glab api -X DELETE projects/…/repository/branches/…`），**不经过 push** →
+  不受主 checkout 的 push 闸影响；缺 `glab` 时明确报错，不静默跳过
+- dry-run 默认，逐条给最后合并提交（可恢复依据）；保护默认分支与 `--protect` 名单
+- 兼容 bash 3.2（不用关联数组），macOS 自带 bash 可直接跑
+- 红队加固（两轮）：候选改用 `for-each-ref refs/remotes/<remote>/`（`origin/HEAD` 不再变成假候选 `origin`）；
+  删除前逐条核对远端真实 SHA（陈旧跟踪引用 / `--no-fetch` / single-branch 时不删，防丢新提交）；
+  远端模式只接受**远端跟踪基线**（`--base main` 自动转 `origin/main`，避免「本地已合并」误删）；
+  默认保护名单不可被 `--protect ''` 清空；仍被 worktree 占用的分支也保护；只扫 base 所属 remote（多 remote 不串味）；
+  `glab` 调用前 `cd` 到目标仓（host 由 cwd 决定，`--all` 不会打到别家 host）；`--quiet` 在 `--all` 下带仓库前缀；
+  本地模式去关联数组（bash 3.2 可用）
+- CI：新增「跑 `packages/wt/tests/*.test.sh`」步骤（此前这些回归**没有任何 CI 覆盖**）
+- 回归：`prune-merged.test.sh` 45 条（含 origin/HEAD 假候选、陈旧 ref 不删、worktree 保护、多 remote、
+  `--protect ''`、真删后 bare 校验）；bash 3.2 下同样全绿
+
 ### feat(wt): 主 checkout 的 push 按目标 ref 判定（#316）
 
 - 钩子改为**先读 stdin 再看目标 ref**：`pre-push` 原来在 `is_main` 时无条件 `exit 1`，

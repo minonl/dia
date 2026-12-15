@@ -16,7 +16,10 @@ WT="$HERE/../bin/dia-wt"
 TD="$(mktemp -d)"
 trap 'rm -rf "$TD"' EXIT
 export DIA_WT_DATA_ROOT="$TD/dr" DIA_WT_REPOS_ROOT="$TD/repos"
-mkdir -p "$DIA_WT_DATA_ROOT" "$DIA_WT_REPOS_ROOT"
+# 隔离全局 git 配置：⑩ 用 `url.<bare>.insteadOf` 做「GitLab URL → 本地 bare」的路由，
+# 不隔离会把测试夹具写进使用者真实的 ~/.gitconfig（已踩过一次）。
+export HOME="$TD/home" GIT_CONFIG_GLOBAL="$TD/gitconfig" GIT_CONFIG_NOSYSTEM=1
+mkdir -p "$DIA_WT_DATA_ROOT" "$DIA_WT_REPOS_ROOT" "$HOME"; : > "$GIT_CONFIG_GLOBAL"
 
 PASS=0; FAIL=0
 ok(){ echo "  ✓ $1"; PASS=$((PASS+1)); }
@@ -163,6 +166,96 @@ git -C "$R" merge-base --is-ancestor feat/upstream-behind refs/remotes/origin/ma
 rc="$(run "$R" --apply)"
 git -C "$R" rev-parse --verify -q refs/heads/feat/upstream-behind >/dev/null \
   && bad 'upstream 落后导致误拒（未修复）' || ok '已正确删除（不再被 upstream 挡住）'
+
+echo '== ⑩ --remote：删「已并入的远端分支」（#316，走 API）=='
+# 夹具用 **git clone**（真实仓一定有 origin/HEAD）；用 insteadOf 让 git 侧走本地 bare、
+# 而 `git remote get-url` 仍是 GitLab https 形态 —— 同时覆盖「host 取 cwd」与「origin/HEAD 假候选」。
+BARE="$TD/bare2.git"; git init -q --bare -b main "$BARE"
+SEED="$TD/seed"; mkdir -p "$SEED"; git -C "$SEED" init -q -b main
+git -C "$SEED" config user.email t@t; git -C "$SEED" config user.name t
+printf 'x\n' > "$SEED/f"; git -C "$SEED" add -A; git -C "$SEED" commit -qm init
+git -C "$SEED" remote add origin "$BARE"; git -C "$SEED" push -q -u origin main
+for b in feat/merged feat/wip feat/live; do
+  # ⚠️ 文件名不能用分支名（含 `/` 会变成不存在的子目录 → 提交没发生 → 所有分支等于 main，用例全假绿）
+  f="$(printf '%s' "$b" | tr '/' '_')"
+  git -C "$SEED" checkout -q -b "$b" main; printf '%s\n' "$b" > "$SEED/$f.txt"
+  git -C "$SEED" add -A; git -C "$SEED" commit -qm "$b"; git -C "$SEED" push -q -u origin "$b"
+  git -C "$SEED" checkout -q main
+done
+git -C "$SEED" merge -q --no-ff feat/merged -m 'merge merged'; git -C "$SEED" push -q origin main
+git -C "$SEED" merge -q --no-ff feat/live -m 'merge live'; git -C "$SEED" push -q origin main
+
+CL="$TD/clone2"; git clone -q "$BARE" "$CL"
+git config --global url."$BARE".insteadOf "https://git.example.com/group/proj.git"
+git -C "$CL" remote set-url origin https://git.example.com/group/proj.git
+# 云端真实存在（非本地跟踪）→ 用 insteadOf 让 ls-remote 也能走本地 bare
+git -C "$CL" fetch -q origin
+
+git -C "$CL" symbolic-ref -q refs/remotes/origin/HEAD >/dev/null && ok '夹具：clone 带 origin/HEAD' || bad '夹具：无 origin/HEAD'
+
+FAKE="$TD/fakebin2"; mkdir -p "$FAKE"; export GLAB_LOG="$TD/glab.log"; export BARE; : > "$GLAB_LOG"
+cat > "$FAKE/glab" <<'EOS'
+#!/bin/bash
+printf '%s\n' "$*" >> "$GLAB_LOG"
+for a in "$@"; do
+  case "$a" in
+    */repository/branches/*)
+      b="${a##*/repository/branches/}"; b="$(printf '%s' "$b" | sed 's#%2F#/#g')"
+      git --git-dir="$BARE" branch -D "$b" >/dev/null 2>&1 || true ;;
+  esac
+done
+exit 0
+EOS
+chmod +x "$FAKE/glab"
+
+rc="$(PATH="$FAKE:$PATH" run "$CL" --remote --no-fetch)"
+[ "$rc" = 1 ] && ok '--remote dry-run：有残留 → rc=1' || { bad "--remote dry-run 应 rc=1（实际 ${rc}）"; out; }
+see 'feat/merged' && ok '列出已并入的远端分支' || { bad '未列出已并入远端分支'; out; }
+notsee 'feat/wip' && ok '未并入的远端分支不列出' || { bad '列出了未并入分支'; out; }
+if grep -qE '^  · origin( |$)' "$TD/out.txt"; then bad '出现假候选 origin（origin/HEAD 被当成分支）'; out; \
+  else ok 'origin/HEAD 不产生假候选 `origin`（红队 P0）'; fi
+[ ! -s "$GLAB_LOG" ] && ok 'dry-run 不调用 glab' || bad 'dry-run 却调用了 glab'
+
+: > "$GLAB_LOG"
+rc="$(PATH="$FAKE:$PATH" run "$CL" --remote --no-fetch --apply)"
+[ "$rc" = 0 ] && ok '--remote --apply：rc=0' || { bad "--remote --apply 应 rc=0（实际 ${rc}）"; out; }
+grep -q 'projects/group%2Fproj/repository/branches/feat%2Fmerged' "$GLAB_LOG" \
+  && ok 'API 路径正确（projects/<path>/repository/branches/<branch>）' || { bad "API 调用不对：$(cat "$GLAB_LOG")"; }
+git --git-dir="$BARE" rev-parse -q --verify refs/heads/feat/merged >/dev/null \
+  && bad '远端 feat/merged 仍在（stub 未真删 / 未调用）' || ok '远端 feat/merged 真删（事后校验 bare）'
+git --git-dir="$BARE" rev-parse -q --verify refs/heads/feat/wip >/dev/null \
+  && ok '未并入分支仍在（未被误删）' || bad '误删了未并入分支'
+
+# 陈旧本地跟踪引用 + --no-fetch：宁可跳过也不删（红队 P0-2）
+OTHER="$TD/other2"; git clone -q "$BARE" "$OTHER"
+git -C "$OTHER" config user.email t@t; git -C "$OTHER" config user.name t
+git -C "$OTHER" checkout -q feat/wip; git -C "$OTHER" merge -q --no-ff main -m 'merge main'  # 使其「已并入」形态
+git -C "$OTHER" push -q origin feat/wip
+# 让 CL 的本地跟踪停在旧 tip
+git -C "$OTHER" checkout -q feat/wip; printf 'new\n' > "$OTHER/new.txt"; git -C "$OTHER" add -A
+git -C "$OTHER" commit -qm 'new unmerged work'; git -C "$OTHER" push -q origin feat/wip
+rc="$(PATH="$FAKE:$PATH" run "$CL" --remote --no-fetch --apply)"
+git --git-dir="$BARE" rev-parse -q --verify refs/heads/feat/wip >/dev/null \
+  && ok '陈旧跟踪引用 → 跳过不删（远端有新提交）' || bad '陈旧引用仍删除了远端分支（数据丢失风险）'
+
+# 仍被 worktree 占用的分支不列（红队 P1）
+git -C "$CL" checkout -q -b feat/live origin/feat/live 2>/dev/null || true
+git -C "$CL" worktree add -q "$TD/clone2-wt" feat/live 2>/dev/null || true
+rc="$(PATH="$FAKE:$PATH" run "$CL" --remote --no-fetch)"
+notsee 'feat/live' && ok '被 worktree 占用的分支不列（P1）' || { bad '列出了 worktree 在用的分支'; out; }
+
+# --protect '' 不得清空默认保护（红队 P1）
+rc="$(PATH="$FAKE:$PATH" run "$CL" --remote --no-fetch --protect '')"
+notsee '· main' && ok "--protect '' 仍保护默认分支" || { bad '--protect 空串把 main 保护清空了'; out; }
+
+# 多 remote 不串味（红队 P1）
+UP="$TD/up2.git"; git init -q --bare -b main "$UP"
+git -C "$SEED" remote add upstream "$UP"; git -C "$SEED" push -q upstream main
+git -C "$CL" remote add upstream "$UP" 2>/dev/null || true
+git -C "$CL" fetch -q upstream 2>/dev/null || true
+rc="$(PATH="$FAKE:$PATH" run "$CL" --remote --no-fetch)"
+notsee 'upstream/' && ok '多 remote 不串味（只扫 base 所属 remote）' || { bad '出现 upstream/* 候选'; out; }
+
 
 echo
 printf '结果：%d 通过，%d 失败\n' "$PASS" "$FAIL"

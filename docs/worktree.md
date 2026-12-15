@@ -123,7 +123,12 @@ dia wt status [<repo>]
 dia wt check [<repo>...] [--all] [--deep]
 dia wt clean <repo> <feature>
 dia wt prune-merged [<repo>] [--all] [--apply]
+dia wt prune-merged [<repo>] --remote [--apply] [--no-fetch]   # 清远端已并入分支（走 API）
 ```
+
+`--remote` 走 GitLab API（`glab`）删除「已并入 `origin/<default>`」的远端分支，**不经过 push**，
+因此不受主 checkout 的 push 闸影响 —— 清理是一等公民，不必为了删一条分支去拆护栏。
+dry-run 默认，逐条给最后合并提交作为可恢复依据；缺 `glab` 时明确报错而非静默跳过。
 
 路径模板默认 `{{parent}}/{{repo}}-worktree--{{feature}}`（与历史布局一致，零迁移）；
 `adopt --template` 可改（支持 `{{parent}}` `{{repo}}` `{{feature}}` `{{wtRoot}}`），`create/list/clean` 都按它解析。

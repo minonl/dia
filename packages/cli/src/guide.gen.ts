@@ -192,7 +192,7 @@ dia kb lint [--stale-days 90] [--strict]   # 结构检查；--strict 有问题�
 |---|---|---|
 | \`question\` | **立即唤醒**（\`resume:true\`） | 对方在等你回话，值得烧一轮 token |
 | \`handoff\` | **立即唤醒**（\`resume:true\`） | 交接，对方要接手动作 |
-| \`notify\` | 只入队（\`resume:false\`） | 只是告知，等对方下次开工自己读 |
+| \`notify\` | 只入队（\`resume:false\`） | 只是告知，等对方下次开工自己读；⚠️ **它可能与你自己的下一条输入同批出现**（实测：入队 4 分钟后被同一 turn 带进来，见 #300），所以它不保证「不打扰」 |
 | \`reply\` | 只入队（\`resume:false\`） | 普通回复不打断对方 |
 
 补充规则（优先级：**显式覆盖 > \`--requires-reply\` > kind**）：

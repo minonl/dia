@@ -59,6 +59,9 @@ jobs:
       - run: node scripts/docs-link-check.mjs
       - run: node scripts/docs-index.mjs --check
       - run: node scripts/gen-user-docs.mjs --check
+      # guide.gen.ts 由 docs/guide/*.md 生成：不在这里跑的话，docs-only PR 走快通道会漏检，
+      # 漂移落到 main 后所有代码 PR 的 `bun test tests` 都会红（2026-12-15 实测：#315 漏检 → #317 被误伤）
+      - run: node scripts/guide-gen.mjs --check
 
       # 以下仅代码改动才跑（docs-only → 跳过，节省 ~80s × 2 系统）
       - if: needs.changes.outputs.code == 'true'

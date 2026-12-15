@@ -45,7 +45,7 @@ out="$(bash "$WT" doctor "$R" 2>&1)"
 printf '%s' "$out" | grep -q 'D21' && ok "doctor 报钩子模板过期" || bad "doctor 未报钩子模板过期"
 bash "$WT" doctor "$R" --fix >/dev/null 2>&1
 cur="$(sed -n 's/^# dia-wt guard-version: //p' "$R/.git/dia/hooks/pre-push" | head -1)"
-[ "$cur" = "$(sed -n 's/^DIA_WT_GUARD_VERSION=//p' "$WT" | head -1)" ] && ok "doctor --fix 刷新钩子模板" || bad "doctor --fix 未刷新钩子模板（=$cur）"
+[ -n "$cur" ] && [ "$cur" = "$(sed -n 's/^DIA_WT_GUARD_VERSION=//p' "$WT" | head -1)" ] && ok "doctor --fix 刷新钩子模板" || bad "doctor --fix 未刷新钩子模板（=$cur）"
 
 echo b > "$R/b.txt"; git -C "$R" add b.txt
 if git -C "$R" commit -qm should-block 2>/dev/null; then bad "主 checkout main 提交未被拦截"; else ok "主 checkout main 提交被拦截"; fi
@@ -222,13 +222,51 @@ git -C "$SCAN_W" rebase -q origin/main >/dev/null 2>&1 || bad "夹具：rebase �
 git -C "$SCAN_W" fetch -q origin feat/y 2>/dev/null || true
 : > "$TD/push.err"
 git -C "$SCAN_W" push -q --force-with-lease origin feat/y >"$TD/push.out" 2>"$TD/push.err"; rc=$?
-if [ "$rc" = 0 ]; then ok "rebase 后 force-push 不误报 main 历史（#282）"; else bad "rebase 后 force-push 被误拦（#282 未修）"; sed -n '1,4p' "$TD/push.err" | sed 's/^/     | /'; fi
+if [ "$rc" = 0 ] && ! grep -q '\[dia-wt\]' "$TD/push.err"; then ok "rebase 后 force-push 不误报 main 历史（#282）"; else bad "rebase 后 force-push 被误拦或出守卫提示（#282 未修）"; sed -n '1,4p' "$TD/push.err" | sed 's/^/     | /'; fi
 # 反例：本分支新增的 token 仍必须阻断（修 #282 不能顺带削弱扫描面）
 printf 'mine=%s\n' "$TOKEN" > "$SCAN_W/branch-token.txt"; commit_scan branch-token
 : > "$TD/push.err"
 git -C "$SCAN_W" push -q --force-with-lease origin feat/y >"$TD/push.out" 2>"$TD/push.err"; rc=$?
 if [ "$rc" -ne 0 ] && grep -q 'private-wordlist' "$TD/push.err"; then ok "本分支新增 token 仍阻断（#282 未削弱扫描）"; else bad "修 #282 后本分支 token 未被阻断"; fi
 git -C "$SCAN_W" reset -q --hard HEAD~1
+rm -f "$WL"
+
+# ── 基线退化守卫（红队 P0）：默认分支不是 main、远端不叫 origin、token 在**非 tip** 提交 ─────
+# 老口径靠 remote sha 能扫到；若 merge-base 解析失败退化成「只扫 tip」，这里会漏扫并假绿。
+# 夹具刻意造：默认分支 = master、remote 名 = upstream（无 origin/HEAD、无 origin/*）。
+R2="$TD/r-master"; mkdir -p "$R2"
+git -C "$R2" init -q -b master; git -C "$R2" config user.email t@example.com; git -C "$R2" config user.name t
+echo a > "$R2/a.txt"; git -C "$R2" add -A; git -C "$R2" commit -qm init
+BR2="$TD/remote2.git"; git init -q --bare "$BR2"
+git -C "$R2" remote add upstream "$BR2"
+git --git-dir="$BR2" fetch -q "$R2" master:master
+git -C "$R2" fetch -q upstream 2>/dev/null || true   # 注意：不会创建 origin/HEAD
+bash "$WT" adopt "$R2" --apply >/dev/null 2>&1 || bad "夹具：adopt r-master 失败"
+git -C "$R2" worktree add -q -b feat/x "$TD/r-master-wt" master
+W2="$TD/r-master-wt"
+git -C "$W2" config user.email t@example.com; git -C "$W2" config user.name t
+echo b > "$W2/b.txt"; git -C "$W2" add -A; git -C "$W2" commit -qm base >/dev/null 2>&1
+git -C "$W2" push -q -u upstream feat/x >/dev/null 2>&1 || bad "夹具：feat/x 首推失败"
+# 让「默认分支」彻底不可解析：config.defaultBranch=master，但本地 master 改名 → 候选 A 必失败，
+# 逼出「基线不可解析」分支（红队 P0 的漏扫形态只会在这里暴露）
+git -C "$R2" branch -m master trunk
+printf 'tok=%s\n' "$TOKEN" > "$W2/tok.txt"; git -C "$W2" add -A; git -C "$W2" commit -qm tok >/dev/null 2>&1
+echo c > "$W2/c.txt"; git -C "$W2" add -A; git -C "$W2" commit -qm clean >/dev/null 2>&1
+printf '# 词表\n%s\n' "$TOKEN" > "$WL"
+: > "$TD/push2.err"
+git -C "$W2" push -q upstream feat/x >"$TD/push2.out" 2>"$TD/push2.err"; rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'private-wordlist' "$TD/push2.err"; then ok "无 origin/HEAD + 非 main 默认分支：非 tip 提交的 token 仍被扫到"; else bad "基线退化导致漏扫（非 tip 提交的 token 被放行）"; sed -n '1,4p' "$TD/push2.err" | sed 's/^/     | /'; fi
+
+# ── P1-1：增量 ff 推送不得重扫「分支已推送历史」（基线取更近者）────────────────────
+rm -f "$WL"   # 首推时词表不存在 → token 允许进历史
+git -C "$W2" checkout -q -b feat/y2 trunk
+printf 'tok=%s\n' "$TOKEN" > "$W2/old-tok.txt"; git -C "$W2" add -A; git -C "$W2" commit -qm old-tok >/dev/null 2>&1
+git -C "$W2" push -q -u upstream feat/y2 >/dev/null 2>&1 || bad "夹具：feat/y2 首推失败"
+printf '# 词表\n%s\n' "$TOKEN" > "$WL"   # 事后加词
+echo d > "$W2/d.txt"; git -C "$W2" add -A; git -C "$W2" commit -qm clean2 >/dev/null 2>&1
+: > "$TD/push3.err"
+git -C "$W2" push -q upstream feat/y2 >"$TD/push3.out" 2>"$TD/push3.err"; rc=$?
+if [ "$rc" = 0 ]; then ok "增量 ff 推送不重扫分支已推送历史（P1-1）"; else bad "增量 ff 推送重扫了已推送历史（词表事后加词即推不上去）"; sed -n '1,4p' "$TD/push3.err" | sed 's/^/     | /'; fi
 rm -f "$WL"
 
 # adopt --all

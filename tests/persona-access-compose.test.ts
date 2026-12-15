@@ -756,6 +756,29 @@ describe("⑭ render --check --json 的 access 计数", () => {
   });
 });
 
+// ---- ⑭b 只读模式的 access 文案（#294：不得在 --check/--dry-run 下陈述写动作）----
+describe("⑭b 只读模式不打印「access: 追加」（#294）", () => {
+  test("render --check：输出「将追加 …（dry-run，未写盘）」", () => {
+    const dir = makePersona({ id: "wrcheck", dataRoot: "~/.wrcheck-agent", access: { read: true } });
+    expect(run(["persona", "add", "wrcheck", "--from", dir]).status).toBe(0);
+    const res = run(["persona", "render", "wrcheck", "--check"]);
+    expect(res.stdout).toContain("access: 将追加");
+    expect(res.stdout).toContain("（dry-run，未写盘）");
+    expect(res.stdout).not.toContain("access: 追加");
+  });
+
+  test("update --dry-run：同样走「将追加」文案，且不写盘", () => {
+    const dir = makePersona({ id: "wrdry", dataRoot: "~/.wrdry-agent", access: { read: true } });
+    expect(run(["persona", "add", "wrdry", "--from", dir]).status).toBe(0);
+    const before = readFileSync(agentDest("wrdry"), "utf8");
+    const res = run(["persona", "update", "wrdry", "--dry-run"]);
+    expect(res.status).toBe(0);
+    expect(res.stdout).toContain("access: 将追加");
+    expect(res.stdout).not.toContain("access: 追加");
+    expect(readFileSync(agentDest("wrdry"), "utf8")).toBe(before);
+  });
+});
+
 describe("纯函数 composeAgentText", () => {
   let accessMod: any;
   beforeAll(async () => {

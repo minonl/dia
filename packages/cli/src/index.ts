@@ -1697,7 +1697,7 @@ function removeArgError(args: string[]): string | null {
 
 // access 行统一渲染（#294）：dry-run / --check 只读模式下不得写成「追加」（假动作陈述，
 // 与「假成功」同类误导）。只读 → 「将追加 …（dry-run，未写盘）」；真写 → 原文案 + 实际路径。
-function accessLine(a: { added: number; skipped: number; root: string }, dry: boolean): string {
+function accessLine(a: { added: number; skipped: number; root: string | null }, dry: boolean): string {
   return dry
     ? `  access: 将追加 ${a.added} 条（跳过 ${a.skipped}）→ ${a.root}（dry-run，未写盘）`
     : `  access: 追加 ${a.added} 条（跳过 ${a.skipped}）→ ${a.root}`;

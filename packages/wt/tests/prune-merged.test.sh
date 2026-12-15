@@ -164,6 +164,49 @@ rc="$(run "$R" --apply)"
 git -C "$R" rev-parse --verify -q refs/heads/feat/upstream-behind >/dev/null \
   && bad 'upstream 落后导致误拒（未修复）' || ok '已正确删除（不再被 upstream 挡住）'
 
+echo '== ⑨ --remote：删「已并入的远端分支」（#316，走 API 绕开主检出 push 闸）=='
+# 夹具：真实 bare + 工作仓（origin/main、已并入分支、未并入分支各一）
+BR="$TD/bare.git"; git init -q --bare -b main "$BR"
+W="$TD/work"; mkdir -p "$W"; git -C "$W" init -q -b main
+git -C "$W" config user.email t@t; git -C "$W" config user.name t
+printf 'x\n' > "$W/f"; git -C "$W" add -A; git -C "$W" commit -qm init
+git -C "$W" remote add origin "$BR"; git -C "$W" push -q -u origin main
+git -C "$W" checkout -q -b feat/merged; printf 'a\n' > "$W/a"; git -C "$W" add -A; git -C "$W" commit -qm a
+git -C "$W" push -q -u origin feat/merged
+git -C "$W" checkout -q main; git -C "$W" merge -q --no-ff feat/merged -m 'merge a'; git -C "$W" push -q origin main
+git -C "$W" checkout -q -b feat/wip; printf 'b\n' > "$W/b"; git -C "$W" add -A; git -C "$W" commit -qm b
+git -C "$W" push -q -u origin feat/wip
+git -C "$W" checkout -q main
+# URL 换成 https（只为断言 API 路径；配合 --no-fetch，fetch 不参与）
+git -C "$W" remote set-url origin https://git.example.com/group/proj.git
+
+FAKE="$TD/fakebin2"; mkdir -p "$FAKE"; export GLAB_LOG="$TD/glab.log"; : > "$GLAB_LOG"
+cat > "$FAKE/glab" <<'EOS'
+#!/bin/bash
+printf '%s\n' "$*" >> "$GLAB_LOG"
+exit 0
+EOS
+chmod +x "$FAKE/glab"
+
+rc="$(PATH="$FAKE:$PATH" run "$W" --remote --no-fetch)"
+[ "$rc" = 1 ] && ok '--remote dry-run：有残留 → rc=1' || { bad "--remote dry-run 应 rc=1（实际 ${rc}）"; out; }
+see 'feat/merged' && ok '列出已并入的远端分支' || { bad '未列出已并入远端分支'; out; }
+notsee 'feat/wip' && ok '未并入的远端分支不列出' || { bad '列出了未并入分支'; out; }
+[ ! -s "$GLAB_LOG" ] && ok 'dry-run 不调用 glab' || bad 'dry-run 却调用了 glab'
+
+: > "$GLAB_LOG"
+rc="$(PATH="$FAKE:$PATH" run "$W" --remote --no-fetch --apply)"
+[ "$rc" = 0 ] && ok '--remote --apply：rc=0' || { bad "--remote --apply 应 rc=0（实际 ${rc}）"; out; }
+grep -q 'projects/group%2Fproj/repository/branches/feat%2Fmerged' "$GLAB_LOG" \
+  && ok 'API 路径正确（projects/<path>/repository/branches/<branch>）' || { bad "API 调用不对：$(cat "$GLAB_LOG")"; }
+grep -q 'feat%2Fwip' "$GLAB_LOG" && bad '误删未并入分支' || ok '未碰未并入分支'
+
+# 缺 glab + --apply：明确报错（不静默跳过）
+: > "$GLAB_LOG"
+rc="$(PATH="/usr/bin:/bin:/usr/sbin:/sbin" run "$W" --remote --no-fetch --apply)"
+[ "$rc" = 1 ] && ok '缺 glab 时 --apply → rc=1' || bad "缺 glab 时 rc=${rc}"
+
+
 echo
 printf '结果：%d 通过，%d 失败\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ]

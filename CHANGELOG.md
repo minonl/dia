@@ -4,6 +4,16 @@
 
 ## Unreleased
 
+### feat(wt): `prune-merged --remote` —— 给「远端分支清理」一个正规出口（#316）
+
+- `dia wt prune-merged --remote [--apply] [--no-fetch]`：删「已并入 `origin/<default>`」的**远端**分支
+- 走 GitLab API（`glab api -X DELETE projects/…/repository/branches/…`），**不经过 push** →
+  不受主 checkout 的 push 闸影响；缺 `glab` 时明确报错，不静默跳过
+- dry-run 默认，逐条给最后合并提交（可恢复依据）；保护默认分支与 `--protect` 名单
+- 兼容 bash 3.2（不用关联数组），macOS 自带 bash 可直接跑
+- 回归：`prune-merged.test.sh` 新增 8 条（dry-run 不调 API / `--apply` 删对分支 / 不误删未并入 /
+  API 路径正确 / 缺 glab 报错 / 基线与非并入分支不列出）
+
 ### feat(wt): 主 checkout 的 push 按目标 ref 判定（#316）
 
 - 钩子改为**先读 stdin 再看目标 ref**：`pre-push` 原来在 `is_main` 时无条件 `exit 1`，

@@ -107,9 +107,11 @@ EOF
 }
 wt_usage_prune_merged() {
   cat <<'EOF'
-用法：dia wt prune-merged [<repo>] [--all] [--apply] [--base <ref>] [--protect a,b] [--quiet]
-  ★ R25 定期闸口：扫出「已并入 main 的本地分支」。默认 dry-run（只列）；--apply 才删（用 -d，非 -D）。
+用法：dia wt prune-merged [<repo>] [--all] [--apply] [--base <ref>] [--protect a,b] [--quiet] [--remote]
+  ★ R25 定期闸口：扫出「已并入 main 的分支」。默认 dry-run（只列）；--apply 才删（本地用 -d，非 -D）。
   跳过当前分支 / 被 worktree 占用 / 保护名单（默认 main,master,develop,dev）。
+  --remote：清理**远端**已并入分支（走 GitLab API，绕开主 checkout 的 push 闸；需 glab）。
+            默认先 `git fetch --prune origin`（--no-fetch 可跳过）。
 EOF
 }
 wt_usage_form() {
@@ -602,11 +604,13 @@ cmd_list() {
 # 退出码：0 = 无待清理 / 已全部清理；1 = 仍有残留（dry-run 发现待清理时也是 1）
 # ═══════════════════════════════════════════════════════════════════════════
 cmd_prune_merged() {
-  local repo="" apply=0 base="origin/main" quiet=0 all=0
+  local repo="" apply=0 base="origin/main" quiet=0 all=0 remote=0 nofetch=0
   local protect_csv="main,master,develop,dev"
   while [ $# -gt 0 ]; do case "$1" in
     -h|--help) wt_usage_prune_merged; return 0 ;;
     --apply)   apply=1; shift ;;
+    --remote)  remote=1; shift ;;
+    --no-fetch) nofetch=1; shift ;;
     --all)     all=1; shift ;;
     --base)    base="$2"; shift 2 ;;
     --protect) protect_csv="$2"; shift 2 ;;
@@ -640,10 +644,95 @@ cmd_prune_merged() {
   local total=0 rc_all=0
   local r
   for r in "${repos[@]}"; do
-    prune_one "$r" "$apply" "$base" "$protect_csv" "$quiet" "$all" || rc_all=1
+    if [ "$remote" = 1 ]; then
+      prune_remote_one "$r" "$apply" "$base" "$protect_csv" "$quiet" "$all" "$nofetch" || rc_all=1
+    else
+      prune_one "$r" "$apply" "$base" "$protect_csv" "$quiet" "$all" || rc_all=1
+    fi
     total=$((total + 1))
   done
   return "$rc_all"
+}
+
+# 远端清理（#316）：把「已并入 base 的远端分支」删掉。
+# 为什么走 GitLab API 而不是 `git push --delete`：主 checkout 的 push 闸（guard）会拦它，
+#   而清理恰恰是唯一没人愿意绕道做的动作 —— 要么逼用户 --no-verify，要么给个正经出口。
+#   这里用 glab API（需要 glab + 已登录）；缺 glab 时明确告知，不静默跳过。
+prune_remote_one() {
+  local repo="$1" apply="$2" base="$3" protect_csv="$4" quiet="$5" all="$6" nofetch="$7"
+  repo="$(cd "$repo" 2>/dev/null && pwd)" || { warn "跳过（非目录）：$repo"; return 0; }
+
+  if ! git -C "$repo" rev-parse --verify --quiet "$base" >/dev/null; then
+    if [ "$all" = 1 ]; then
+      [ "$quiet" = 1 ] || warn "跳过（无基线 ${base}，先 git fetch origin）：$repo"
+      return 0
+    fi
+    warn "基线不存在：${base}（先 git fetch origin）—— $repo"
+    return 1
+  fi
+  local remote_name="${base%%/*}"
+  [ "$remote_name" != "$base" ] || remote_name="origin"
+
+  if [ "$nofetch" != 1 ]; then
+    git -C "$repo" fetch --prune --quiet "$remote_name" 2>/dev/null       || { warn "fetch --prune ${remote_name} 失败（网络/凭据？）—— 结果可能含已删分支"; }
+  fi
+
+  local url proj
+  url="$(git -C "$repo" remote get-url "$remote_name" 2>/dev/null || true)"
+  proj="$(printf '%s' "$url" | sed -E 's#^[a-z]+://[^/]+/##; s#^[^@]+@[^:]+:##; s#\.git$##; s#/+$##')"
+  if [ -z "$proj" ]; then
+    warn "解析不出 GitLab 项目路径（remote ${remote_name} = '${url}'）—— 跳过：$repo"
+    return 1
+  fi
+
+  # 候选：远端已并入 base 的分支，去掉 HEAD / 保护名单
+  # ⚠️ 不用关联数组（bash 3.2 = macOS 自带，无 `local -A`）：用「空格包围的子串匹配」
+  local prot_list=" ${protect_csv//,/ } ${base#*/} HEAD "
+  local -a todo=()
+  while IFS= read -r b; do
+    [ -n "$b" ] || continue
+    case "$b" in *' -> '*) continue ;; esac          # origin/HEAD -> origin/main
+    case "$prot_list" in *" $b "*) continue ;; esac
+    todo+=("$b")
+  done < <(git -C "$repo" branch -r --merged "$base" --format='%(refname:short)' 2>/dev/null            | sed "s#^${remote_name}/##")
+
+  if [ "${#todo[@]}" -eq 0 ]; then
+    [ "$quiet" = 1 ] || say "✅ 无已并入的远端残留分支（${remote_name}，基线 ${base}）"
+    return 0
+  fi
+
+  if ! command -v glab >/dev/null 2>&1 && [ "$apply" = 1 ]; then
+    warn "需要 glab 才能删远端分支（未安装）。列出后手动删：git -C '$repo' push --no-verify ${remote_name} --delete <branch>"
+    return 1
+  fi
+
+  local enc_proj; enc_proj="$(printf '%s' "$proj" | sed 's#/#%2F#g')"
+  [ "$quiet" = 1 ] || say "仓库：${repo}（${remote_name}，基线 ${base}）—— 已并入的远端分支 ${#todo[@]} 个："
+  local b rc=0 ev
+  for b in "${todo[@]}"; do
+    ev="$(git -C "$repo" log -1 --format='%h %ad %s' --date=short "$remote_name/$b" 2>/dev/null | cut -c1-72)"
+    if [ "$quiet" = 1 ]; then
+      printf '%s
+' "$b"
+    else
+      printf '  · %-46s %s
+' "$b" "$ev"
+    fi
+    [ "$apply" = 1 ] || continue
+    local enc_b; enc_b="$(printf '%s' "$b" | sed 's#/#%2F#g')"
+    if glab api -X DELETE "projects/${enc_proj}/repository/branches/${enc_b}" >/dev/null 2>&1; then
+      [ "$quiet" = 1 ] || say "    ✅ 已删远端 ${b}"
+    else
+      warn "    ✗ 删除失败：${b}（权限/保护分支/已不存在？）"
+      rc=1
+    fi
+  done
+  if [ "$apply" != 1 ]; then
+    [ "$quiet" = 1 ] || say ""
+    [ "$quiet" = 1 ] || say "以上为 **dry-run**（未删除）。确认后执行：dia wt prune-merged --remote '${repo}' --apply"
+    return 1                      # 仍有残留（与本地口径一致：0=干净/已清完，1=仍有残留）
+  fi
+  return "$rc"
 }
 
 # 单仓处理（被 cmd_prune_merged 调用；返回 0=干净/已清完，1=仍有残留）

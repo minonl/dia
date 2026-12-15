@@ -116,7 +116,7 @@ DIA_JOB_ROOT_SOURCE="${_DIA_ROOT_RES##*|}"
 export DIA_JOB_ROOT_SOURCE
 # ⚠️ 2026-11-09：此前「目录不存在 → 静默回退旧根」会让临时根/新机器的注册写进 ~/.local/share/dia-job，
 #    与 doctor/`dia job list` 读的根分叉（实测产生 split-brain）。改为建目录，失败即报错，绝不换根。
-mkdir -p "$DIA_JOB_ROOT/tasks" 2>/dev/null || { echo "dia-job: 无法创建 job 根 $DIA_JOB_ROOT（设 DIA_JOB_ROOT 或用可写目录）" >&2; exit 9; }
+mkdir -p "$DIA_JOB_ROOT/tasks" 2>/dev/null || { echo "dia-job: 无法创建 job 根 ${DIA_JOB_ROOT}（设 DIA_JOB_ROOT 或用可写目录）" >&2; exit 9; }
 YAN_DATA_ROOT="$DIA_JOB_ROOT"  # 内部兼容：旧函数/旧任务仍读这个变量
 TASKS_DIR="$DIA_JOB_ROOT/tasks"
 DIA_JOB_LABEL_PREFIX="${DIA_JOB_LABEL_PREFIX:-local.dia-job-}"
@@ -1125,7 +1125,7 @@ Persistent=true"
   fi
   cat > "$timer" <<TIMER
 [Unit]
-Description=$desc（定时）
+Description=${desc}（定时）
 
 [Timer]
 $trigger
@@ -1669,7 +1669,7 @@ cmd_registry_gc() {
 }
 
 # gc --orphans：列出/清理「label 仍是 local.dia-job-*，但 plist 不在当前 HOME/当前 job 根」的孤儿服务。
-# 由来（issue #258）：测试用沙箱 HOME 却 bootstrap 到真实 gui/$UID，临时目录删了服务还活着。
+# 由来（issue #258）：测试用沙箱 HOME 却 bootstrap 到真实 gui/${UID}，临时目录删了服务还活着。
 gc_orphans() {
   local apply="${1:-0}"
   [ "$PLATFORM" = macos ] || { echo "gc --orphans 仅 macOS（launchd）"; return 0; }

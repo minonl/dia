@@ -45,7 +45,7 @@ out="$(bash "$WT" doctor "$R" 2>&1)"
 printf '%s' "$out" | grep -q 'D21' && ok "doctor 报钩子模板过期" || bad "doctor 未报钩子模板过期"
 bash "$WT" doctor "$R" --fix >/dev/null 2>&1
 cur="$(sed -n 's/^# dia-wt guard-version: //p' "$R/.git/dia/hooks/pre-push" | head -1)"
-[ -n "$cur" ] && [ "$cur" = "$(sed -n 's/^DIA_WT_GUARD_VERSION=//p' "$WT" | head -1)" ] && ok "doctor --fix 刷新钩子模板" || bad "doctor --fix 未刷新钩子模板（=$cur）"
+[ -n "$cur" ] && [ "$cur" = "$(sed -n 's/^DIA_WT_GUARD_VERSION=//p' "$WT" | head -1)" ] && ok "doctor --fix 刷新钩子模板" || bad "doctor --fix 未刷新钩子模板（=${cur}）"
 
 echo b > "$R/b.txt"; git -C "$R" add b.txt
 if git -C "$R" commit -qm should-block 2>/dev/null; then bad "主 checkout main 提交未被拦截"; else ok "主 checkout main 提交被拦截"; fi
@@ -86,7 +86,7 @@ RC="$( wt_hooks_rc_dir 2>/dev/null || true )"; true
 printf '#!/usr/bin/env bash\nset -e\nname=pre-commit\nsource "$SIMPLE_GIT_HOOKS_RC"\n' > "$TD/pre-commit"
 chmod +x "$TD/pre-commit"
 (cd "$RN" && timeout 10 env SIMPLE_GIT_HOOKS_RC="$DIA_ROOT/hooks/simple-git-hooks-rc.sh" "$TD/pre-commit" >/tmp/rc.log 2>&1)
-rc=$?; [ "$rc" != 124 ] && ok "RC 注入不自递归（main 上被守卫拦截，退出码 $rc）" || bad "RC 注入自递归/超时"
+rc=$?; [ "$rc" != 124 ] && ok "RC 注入不自递归（main 上被守卫拦截，退出码 ${rc}）" || bad "RC 注入自递归/超时"
 cd - >/dev/null
 
 # 全局配置残留检查：旧版全局钩子目录 → doctor FAIL
@@ -287,7 +287,7 @@ echo mp > "$R/mainpush.txt"; git -C "$R" add mainpush.txt; git -C "$R" commit -q
 
 : > "$TD/p316.err"
 git -C "$R" push -q origin feat/mainpush:refs/heads/feat/mp-a >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
-if [ "$rc" = 0 ]; then ok "主 checkout 推 feature 分支放行（#316）"; else bad "主 checkout 推 feature 分支被拦（$rc）"; head -3 "$TD/p316.err" | sed 's/^/     | /'; fi
+if [ "$rc" = 0 ]; then ok "主 checkout 推 feature 分支放行（#316）"; else bad "主 checkout 推 feature 分支被拦（${rc}）"; head -3 "$TD/p316.err" | sed 's/^/     | /'; fi
 
 : > "$TD/p316.err"
 git -C "$R" push -q origin --delete feat/mp-a >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
@@ -303,7 +303,7 @@ if [ "$rc" = 0 ]; then ok "主 checkout 删远端 tag 放行（无内容、不�
 
 : > "$TD/p316.err"
 git -C "$R" push -q origin feat/mainpush:refs/heads/main >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
-if [ "$rc" -ne 0 ] && grep -q 'protected' "$TD/p316.err"; then ok "主 checkout 推 protected 分支仍拦（#316）"; else bad "protected 分支未拦（$rc）"; fi
+if [ "$rc" -ne 0 ] && grep -q 'protected' "$TD/p316.err"; then ok "主 checkout 推 protected 分支仍拦（#316）"; else bad "protected 分支未拦（${rc}）"; fi
 
 # block-all：主检出只读（含 --delete，红队 high#2）
 set_policy refs
@@ -311,7 +311,7 @@ git -C "$R" push -q origin feat/mainpush:refs/heads/feat/mp-b >/dev/null 2>&1 ||
 set_policy block-all
 : > "$TD/p316.err"
 git -C "$R" push -q origin feat/mainpush:refs/heads/feat/mp-c >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
-if [ "$rc" -ne 0 ] && grep -q 'block-all' "$TD/p316.err"; then ok "config=block-all 恢复 0.8.x 行为（#316 兼容开关）"; else bad "block-all 开关未生效（$rc）"; fi
+if [ "$rc" -ne 0 ] && grep -q 'block-all' "$TD/p316.err"; then ok "config=block-all 恢复 0.8.x 行为（#316 兼容开关）"; else bad "block-all 开关未生效（${rc}）"; fi
 : > "$TD/p316.err"
 git -C "$R" push -q origin --delete feat/mp-b >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
 if [ "$rc" -ne 0 ]; then ok "block-all 下 --delete 也被拦（主检出只读无洞）"; else bad "block-all 下 --delete 仍放行（与文档矛盾）"; fi
@@ -328,14 +328,14 @@ git -C "$RT" checkout -q -b feat/tpush
 echo t > "$RT/t.txt"; git -C "$RT" add t.txt; git -C "$RT" commit -qm t --no-verify >/dev/null 2>&1
 : > "$TD/p316b.err"
 git -C "$RT" push -q origin feat/tpush:refs/heads/trunk >"$TD/p316b.out" 2>"$TD/p316b.err"; rc=$?
-if [ "$rc" -ne 0 ] && grep -q 'protected' "$TD/p316b.err"; then ok "自定义默认分支 trunk 仍受保护（#316 红队 high#3）"; else bad "自定义默认分支可被直推（$rc）"; head -3 "$TD/p316b.err" | sed 's/^/     | /'; fi
+if [ "$rc" -ne 0 ] && grep -q 'protected' "$TD/p316b.err"; then ok "自定义默认分支 trunk 仍受保护（#316 红队 high#3）"; else bad "自定义默认分支可被直推（${rc}）"; head -3 "$TD/p316b.err" | sed 's/^/     | /'; fi
 
 # 非法策略值 → fail-closed 到 block-all 并告警（红队 high#4，不许静默降级）
 git -C "$R" checkout -q main 2>/dev/null || true
 set_policy Block-All
 : > "$TD/p316.err"
 git -C "$R" push -q origin feat/mainpush:refs/heads/feat/mp-d >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
-if [ "$rc" -ne 0 ] && grep -q 'fail-closed' "$TD/p316.err"; then ok "非法策略值 fail-closed（不静默降级）"; else bad "非法策略值被静默当作 refs（$rc）"; head -3 "$TD/p316.err" | sed 's/^/     | /'; fi
+if [ "$rc" -ne 0 ] && grep -q '按 block-all 处理' "$TD/p316.err"; then ok "非法策略值 fail-closed（不静默降级）"; else bad "非法策略值被静默当作 refs（${rc}）"; head -3 "$TD/p316.err" | sed 's/^/     | /'; fi
 set_policy refs
 
 # 重复 adopt 不得抹掉 guard.*（红队 high#5）
@@ -347,7 +347,7 @@ else bad "adopt 覆写丢掉了 guard.mainCheckoutPush"; fi
 # 空 stdin（Everything up-to-date）+ 系统 bash 3.2 不得 unbound variable 硬失败（红队 high#1）
 : > "$TD/p316.empty"
 ( cd "$R" && PATH=/usr/bin:/bin DIA_WT_HOOK_NAME=pre-push bash "$R/.git/dia/hooks/pre-push" < /dev/null >/dev/null 2>"$TD/p316.empty" ); rc=$?
-if [ "$rc" = 0 ] && ! grep -q 'unbound variable' "$TD/p316.empty"; then ok "空 stdin + 系统 bash：不崩（bash 3.2 空数组）"; else bad "空 stdin 触发 unbound variable（rc=$rc）"; head -3 "$TD/p316.empty" | sed 's/^/     | /'; fi
+if [ "$rc" = 0 ] && ! grep -q 'unbound variable' "$TD/p316.empty"; then ok "空 stdin + 系统 bash：不崩（bash 3.2 空数组）"; else bad "空 stdin 触发 unbound variable（rc=${rc}）"; head -3 "$TD/p316.empty" | sed 's/^/     | /'; fi
 
 # off 只关推送闸，敏感扫描仍生效（红队 medium）
 rm -f "$WL"
@@ -357,10 +357,47 @@ git -C "$R" checkout -q -b feat/scantest
 printf 'tok=%s\n' "$TOKEN" > "$R/scan-tok.txt"; git -C "$R" add scan-tok.txt; git -C "$R" commit -qm st --no-verify >/dev/null 2>&1
 : > "$TD/p316.err"
 git -C "$R" push -q origin feat/scantest:refs/heads/feat/mp-e >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
-if [ "$rc" -ne 0 ] && grep -q 'private-wordlist' "$TD/p316.err"; then ok "policy=off 时敏感扫描仍拦（只关推送闸）"; else bad "policy=off 把敏感扫描也短路了（$rc）"; fi
+if [ "$rc" -ne 0 ] && grep -q 'private-wordlist' "$TD/p316.err"; then ok "policy=off 时敏感扫描仍拦（只关推送闸）"; else bad "policy=off 把敏感扫描也短路了（${rc}）"; fi
 rm -f "$WL"
 set_policy refs
 git -C "$R" checkout -q main 2>/dev/null || true
+
+# 坏 JSON / guard 非对象 → fail-closed（红队 high#4 扩展；含 stdout 必须为空）
+for bad in '{broken' '{"guard":"block-all"}' '{"guard":["block-all"]}'; do
+  printf '%s' "$bad" > "$R/.git/dia/config.json"
+  : > "$TD/p316.err"; : > "$TD/p316.out"
+  git -C "$R" push -q origin feat/mainpush:refs/heads/feat/mp-g >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
+  if [ "$rc" -ne 0 ] && grep -q '按 block-all 处理' "$TD/p316.err" && [ ! -s "$TD/p316.out" ]; then
+    ok "坏配置 fail-closed 且 stdout 为空：$bad"
+  else bad "坏配置未 fail-closed / 污染 stdout：$bad（rc=$rc）"; fi
+done
+printf '{"schema":2,"guard":{"mainCheckoutPush":"refs"}}' > "$R/.git/dia/config.json"
+
+# 未知键必须保留（红队 high#5 扩展）
+python3 -c 'import json,sys;p=sys.argv[1];d=json.load(open(p));d["myField"]={"keep":1};json.dump(d,open(p,"w"))' "$R/.git/dia/config.json"
+bash "$WT" adopt "$R" --apply >/dev/null 2>&1
+python3 -c 'import json,sys;d=json.load(open(sys.argv[1]));sys.exit(0 if d.get("myField")=={"keep":1} and (d.get("guard") or {}).get("mainCheckoutPush")=="refs" else 1)' "$R/.git/dia/config.json" \
+  && ok "adopt 保留未知键 myField" || bad "adopt 抹掉了未知键 myField"
+
+# config 缺 defaultBranch → 仍要告警（不能静默失去自定义默认分支的保护）
+python3 -c 'import json,sys;p=sys.argv[1];d=json.load(open(p));d.pop("defaultBranch",None);json.dump(d,open(p,"w"))' "$RT/.git/dia/config.json"
+: > "$TD/p316b.err"
+git -C "$RT" push -q origin feat/tpush:refs/heads/trunk >"$TD/p316b.out" 2>"$TD/p316b.err"; rc=$?
+grep -q '解析不出默认分支' "$TD/p316b.err" && ok "config 缺 defaultBranch → 告警（不静默）" || bad "缺 defaultBranch 时无任何提示"
+git -C "$RT" config --local --unset core.hooksPath 2>/dev/null || true
+bash "$WT" adopt "$RT" --apply --default-branch trunk >/dev/null 2>&1
+
+# stock macOS bash 3.2 + UTF-8：adopt / doctor 不得因「变量名后紧跟全角括号」崩溃（红队 P1）
+SYSR="$TD/r-sysbash"; mk_repo "$SYSR"
+SB="env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME=$HOME GIT_CONFIG_GLOBAL=$GIT_CONFIG_GLOBAL GIT_CONFIG_NOSYSTEM=1 DIA_ROOT=$DIA_ROOT DIA_WT_SHELL_RC=$DIA_WT_SHELL_RC LC_CTYPE=UTF-8 LANG=en_US.UTF-8"
+out="$($SB bash "$WT" adopt "$SYSR" --apply 2>&1)"; rc=$?
+if [ "$rc" = 0 ] && [ -f "$SYSR/.git/dia/config.json" ]; then ok "系统 bash 3.2 + UTF-8：adopt 正常"; else bad "系统 bash 3.2 + UTF-8：adopt 崩（rc=$rc）"; printf '%s\n' "$out" | head -3 | sed 's/^/     | /'; fi
+python3 - "$SYSR/.git/dia/hooks/pre-push" <<'PYH'
+import re,sys
+p=sys.argv[1]; s=open(p).read(); open(p,"w").write(re.sub(r"guard-version: \d+","guard-version: 0",s,count=1))
+PYH
+out="$($SB bash "$WT" doctor "$SYSR" 2>&1)"; rc=$?
+if [ "$rc" = 0 ] && printf '%s' "$out" | grep -q 'D21'; then ok "系统 bash 3.2 + UTF-8：doctor 正常且报 D21"; else bad "系统 bash 3.2 + UTF-8：doctor 崩或未报 D21（rc=$rc）"; printf '%s\n' "$out" | head -3 | sed 's/^/     | /'; fi
 
 # adopt --all
 AR="$TD/allroot"; mkdir -p "$AR/a" "$AR/b"

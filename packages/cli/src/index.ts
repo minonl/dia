@@ -1695,6 +1695,14 @@ function removeArgError(args: string[]): string | null {
   return null;
 }
 
+// access 行统一渲染（#294）：dry-run / --check 只读模式下不得写成「追加」（假动作陈述，
+// 与「假成功」同类误导）。只读 → 「将追加 …（dry-run，未写盘）」；真写 → 原文案 + 实际路径。
+function accessLine(a: { added: number; skipped: number; root: string | null }, dry: boolean): string {
+  return dry
+    ? `  access: 将追加 ${a.added} 条（跳过 ${a.skipped}）→ ${a.root}（dry-run，未写盘）`
+    : `  access: 追加 ${a.added} 条（跳过 ${a.skipped}）→ ${a.root}`;
+}
+
 async function personaCli(argv: string[]): Promise<number> {
   const [sub, ...args] = argv;
   const asJson = has(args, "--json");
@@ -1710,7 +1718,7 @@ async function personaCli(argv: string[]): Promise<number> {
         (r.retiredKept?.length ? `\n` + persona.retireKeptWarnings(r.retiredKeptDetail ?? r.retiredKept.map((p: string) => ({ path: p, kept: "user-edited" }))).map((w: string) => `  ⚠ ${w}`).join("\n") : "") +
         (r.msgKit && !r.msgKit.ok ? `\n  ⚠ dia-msg 未启用：${r.msgKit.reason}` : ""));
       for (const w of r.access?.warnings ?? []) if (!asJson) out(`  ⚠ ${w}`);
-      if (!asJson && r.access?.declared) out(`  access: 追加 ${r.access.added} 条（跳过 ${r.access.skipped}）→ ${r.access.root}`);
+      if (!asJson && r.access?.declared) out(accessLine(r.access, has(args, "--dry-run")));
       if (!has(args, "--dry-run")) await autoIndexPersona(r.id);
       return 0;
     } catch (e: any) {
@@ -1862,7 +1870,7 @@ async function personaCli(argv: string[]): Promise<number> {
       }
       if (!asJson) {
         for (const w of persona.retireKeptWarnings(r.installed.retiredKeptDetail ?? (r.installed.retiredKept ?? []).map((p: string) => ({ path: p, kept: "user-edited" })))) out(`  ⚠ ${w}`);
-        if (r.installed.access?.declared) out(`  access: 追加 ${r.installed.access.added} 条（跳过 ${r.installed.access.skipped}）→ ${r.installed.access.root}`);
+        if (r.installed.access?.declared) out(accessLine(r.installed.access, Boolean(dryRun)));
         for (const w of r.installed.access?.warnings ?? []) out(`  ⚠ ${w}`);
       }
       // dry-run 不得写知识索引（autoIndexPersona 会真建索引）
@@ -1923,7 +1931,7 @@ async function personaCli(argv: string[]): Promise<number> {
         (r.retiredKept?.length ? `\n` + persona.retireKeptWarnings(r.retiredKeptDetail ?? r.retiredKept.map((p: string) => ({ path: p, kept: "user-edited" }))).map((w: string) => `  ⚠ ${w}`).join("\n") : "") +
         (r.msgKit && !r.msgKit.ok ? `\n  ⚠ dia-msg 未启用：${r.msgKit.reason}` : ""));
       if (!asJson) for (const w of r.access?.warnings ?? []) out(`  ⚠ ${w}`);
-      if (!asJson && r.access?.declared) out(`  access: 追加 ${r.access.added} 条（跳过 ${r.access.skipped}）→ ${r.access.root}`);
+      if (!asJson && r.access?.declared) out(accessLine(r.access, Boolean(r.check)));
       return r.check && r.drift.length ? 1 : 0;
     } catch (e: any) {
       const m = e?.message || String(e);

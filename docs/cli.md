@@ -77,6 +77,8 @@ dia persona render dabo --host dsh
 # （--json 里在 r.access；口径统一：added=本次合成新增条数、skipped=源里已有条数、
 #   missing=dest 相对期望还缺几条，只有 render/--check 报）
 #   access: 追加 0 条（跳过 3）→ /home/<user>/.dabo-agent
+#   access: 将追加 0 条（跳过 3）→ /home/<user>/.dabo-agent（dry-run，未写盘）   # render --check / update --dry-run
+#   ↑ 只读模式（--check / --dry-run）不写盘，文案也必须是「将追加」，不能说成已追加（#294）
 #   ⚠ access 对 host=codex 本期不生效
 #   ⚠ access: write=true 但 read!=true（只加写规则，读仍按宿主默认）
 #   ⚠ access.data_root 尚不存在：/home/<user>/.dabo-agent

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 守卫模板版本：改了 wt_guard_body 就 +1（doctor 用它检测已 adopt 仓的钩子副本是否过期）
-DIA_WT_GUARD_VERSION=2
+DIA_WT_GUARD_VERSION=3
 # ============================================================================
 # dia wt —— worktree 目录形式选型 + 创建（**唯一实现**，2026-10-12）
 #
@@ -1342,7 +1342,7 @@ wt_default_branch() {
 wt_guard_body() {
   cat <<'HOOKBODY'
 set -uo pipefail
-# dia-wt guard-version: 2
+# dia-wt guard-version: 3
 # 钩子名：生成的钩子用 basename $0；`dia wt guard` 用环境变量指定
 name="${DIA_WT_HOOK_NAME:-$(basename "$0")}"
 top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
@@ -1390,17 +1390,64 @@ prot="${prot//  / }"
 #     若用户全局开了 diff.renames=true，重命名只出变更行，历史内容不复扫（存量缺口）。
 #   · mode-only / 空 blob 无 + 行 → 不扫；二进制只有 "Binary files differ" → 不扫
 #     （加 --text 会在超大文件上爆内存，暂不做，属已知缺口）。
-#   · 删分支推送（ls=0000）与 root commit（ls^ 不存在）定不出 range → 空 diff 放行，
-#     以「不误拦」优先。
+#   · 删分支推送（ls=0000）→ 无内容可推送，range 置空直接放行。
+#   · 基线不可解析（浅克隆 / 无默认分支 / 悬空 origin/HEAD）**不等于空 diff**：先退回
+#     被推送远端 ref，再退回整条分支（空树 diff），并打 stderr 提示 —— 宁可多扫不漏扫。
 #   · 输出协议：阻断与告警**只写 stderr**，stdout 必须保持空白（pre-push 的 stdout
 #     属于 git 客户端协议，任何 echo 都可能打断握手）。告警/阻断各最多 5 条 + 省略提示。
 wt_guard_scan() {
 wt_ls="$1"; wt_rs="$2"; wt_range=""; wt_base=""
-if [ -n "$wt_rs" ] && [ "$wt_rs" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$wt_rs" 2>/dev/null; then
-  wt_range="$wt_rs..$wt_ls"
+# 扫描范围 = 「本次推送真正新增的内容」（#282）。两个候选基线，取**更近**的那个：
+#   A 与默认分支的 merge-base：修掉 rebase / force-push 把 main 已有历史当新增扫的误报；
+#   B 与被推送远端 ref 的 merge-base：增量 fast-forward 推送、推到非默认分支（release/共享特性分支）
+#     时更贴近「本次新增」，否则会把该分支已发布历史重扫一遍（词表事后加词 → 老分支再也推不上去）。
+# ⚠️ 基线**解析失败时不许静默退化为「只扫 tip」**（红队 P0）：浅克隆 / 无默认分支 / 悬空
+#   origin/HEAD 时旧实现走 `$wt_rs..$wt_ls`、新实现若退回 `$wt_ls^..$wt_ls` 会**漏扫历史里的 token**。
+#   这里按「够不到基线就宁多扫」处理：rs 可用 → rs..ls；都不可用 → 整条分支（空树 diff）。
+# 删分支推送（`$wt_ls` 全 0）→ 无内容可推，range 置空（与既有行为一致）。
+ZERO=0000000000000000000000000000000000000000
+if [ -z "$wt_ls" ] || [ "$wt_ls" = "$ZERO" ]; then
+  wt_range=""
 else
-  wt_base="$(git merge-base "$wt_ls" "origin/HEAD" 2>/dev/null || git merge-base "$wt_ls" main 2>/dev/null || true)"
-  if [ -n "$wt_base" ]; then wt_range="$wt_base..$wt_ls"; else wt_range="$wt_ls^..$wt_ls"; fi
+  # ── 默认分支解析：config.json 的 defaultBranch → origin/HEAD（ref 仍在）→ origin/main →
+  #    本地 main / master。第一项最可靠（adopt 时按 `origin/HEAD` 探测并写入；不受 fetch --prune 影响）。
+  wt_def=""
+  [ -n "${def:-}" ] && wt_def="$def"
+  if [ -z "$wt_def" ]; then
+    wt_def="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')"
+    if [ -n "$wt_def" ] && ! git show-ref --verify --quiet "refs/remotes/origin/$wt_def"; then wt_def=""; fi
+  fi
+  if [ -z "$wt_def" ] && git show-ref --verify --quiet refs/remotes/origin/main; then wt_def="main"; fi
+  if [ -z "$wt_def" ] && git show-ref --verify --quiet refs/heads/main; then wt_def="main"; fi
+  if [ -z "$wt_def" ] && git show-ref --verify --quiet refs/heads/master; then wt_def="master"; fi
+
+  # 候选 A：默认分支
+  wt_base_def=""
+  if [ -n "$wt_def" ]; then
+    wt_base_def="$(git merge-base "$wt_ls" "origin/$wt_def" 2>/dev/null || git merge-base "$wt_ls" "$wt_def" 2>/dev/null || true)"
+  fi
+  # 候选 B：被推送的远端 ref（annotated tag 需 peel 成 commit）
+  wt_base_rs=""
+  if [ -n "$wt_rs" ] && [ "$wt_rs" != "$ZERO" ] && git cat-file -e "$wt_rs^{commit}" 2>/dev/null; then
+    wt_base_rs="$(git merge-base "$wt_ls" "$wt_rs^{commit}" 2>/dev/null || true)"
+  fi
+
+  # 取更近者（一个必须是另一个的祖先）
+  if [ -n "$wt_base_rs" ] && [ -n "$wt_base_def" ]; then
+    if git merge-base --is-ancestor "$wt_base_def" "$wt_base_rs" 2>/dev/null; then wt_base="$wt_base_rs"; else wt_base="$wt_base_def"; fi
+  elif [ -n "$wt_base_rs" ]; then wt_base="$wt_base_rs"
+  elif [ -n "$wt_base_def" ]; then wt_base="$wt_base_def"
+  fi
+
+  if [ -n "$wt_base" ]; then
+    wt_range="$wt_base..$wt_ls"
+  elif [ -n "$wt_rs" ] && [ "$wt_rs" != "$ZERO" ] && git cat-file -e "$wt_rs^{commit}" 2>/dev/null; then
+    echo "[dia-wt] 提示：基线不可解析（无可用默认分支），改用被推送远端 ref 作基线（宁多扫不漏扫）" >&2
+    wt_range="$wt_rs^{commit}..$wt_ls"
+  else
+    echo "[dia-wt] 提示：基线不可解析且远端 ref 不可用（浅克隆/新分支首推），改扫整条分支历史" >&2
+    wt_range="$(git hash-object -t tree /dev/null)..$wt_ls"
+  fi
 fi
 # 临时文件：优先 TMPDIR（macOS 每个用户独立），失败退回 .git 目录（必然可写）
 wt_seq=$(( ${wt_seq:-0} + 1 ))
@@ -1557,6 +1604,20 @@ wt_ensure_env_export() {
 }
 wt_write_hook() {
   local hooksdir="$1" name="$2" extra="${3:-}" chain="${4:-}"
+  # 防降级（红队 P2，2026-12-15）：多机/多版本共存时，旧版 dia 的 `adopt --apply` / `doctor --fix`
+  # 会把更高版本的钩子体静默改写回旧行为（例：v3 的 #282 修复 → v2 的 rebase 误报）。
+  # 现存版本更高 → 只告警、不覆盖（保留新钩子是安全方向；旧版 dia 本就不该管新仓）。
+  if [ -f "$hooksdir/$name" ]; then
+    local have
+    have="$(sed -n 's/^# dia-wt guard-version: //p' "$hooksdir/$name" | head -1)"
+    case "$have" in
+      ''|*[!0-9]*) ;;
+      *) if [ "$have" -gt "$DIA_WT_GUARD_VERSION" ]; then
+           echo "[dia-wt] ⚠️ $hooksdir/$name 模板版本（$have）高于当前 dia（$DIA_WT_GUARD_VERSION）—— 保留原钩子，避免降级" >&2
+           return 0
+         fi ;;
+    esac
+  fi
   {
     printf '#!/usr/bin/env bash\n# dia-wt guard（managed by `dia wt adopt`；勿手改）\n'
     wt_guard_body

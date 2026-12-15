@@ -4,7 +4,26 @@
 
 ## Unreleased
 
-（暂无）
+### fix(wt): pre-push 敏感扫描按「更近基线」取范围（#282）
+
+- **rebase 后 force-push 不再把 main 已有历史当新增扫**：原实现以 remote sha 为基线（`$wt_rs..$wt_ls`），
+  rebase 后该基线退化为「远端旧提交」，range 变成整条分支 → 命中 main 上既有的词表 token（本仓常见），
+  推送被误阻断，用户被迫 `DIA_SENSITIVE_FILE=/dev/null` 降级（误报反而拆了这层防护）。
+- 现取两个候选基线的**更近者**：① `merge-base(HEAD, 默认分支)`（修 rebase/force-push 误报）；
+  ② `merge-base(HEAD, 被推送远端 ref)`（增量 fast-forward、推到 release/共享分支时不重扫已发布历史）。
+- **基线不可解析不再静默降级**：浅克隆 / 无默认分支 / 悬空 `origin/HEAD` 时先退回远端 ref、再退回整条分支
+  （空树 diff）+ stderr 提示 —— 宁可多扫不漏扫（红队 P0：原写法会只扫 tip 而漏掉历史里的 token）。
+- 默认分支解析改用 `adopt` 写入的 `config.defaultBranch` 优先（不受 `fetch --prune` 影响），其次 `origin/HEAD`、
+  远端/本地 `main`·`master`。
+- 钩子体变更 → `guard-version: 3`；**且改成只升不降**：旧版 dia 跑 `adopt --apply` / `doctor --fix` 时，
+  现存钩子版本更高会告警并保留原钩子（红队 P2：否则会把修复静默改回旧行为）。
+- 回归（`packages/wt/tests/adopt.test.sh`）：rebase 后 force-push 不误报；无 `origin/HEAD` + 非 `main` 默认分支
+  + 非 tip 提交的 token 仍被扫到；增量 ff 推送不重扫已推送历史；D21 用例不再写死版本号 / 不再空值假绿。
+
+### fix(persona): 只读模式不再打印「access: 追加 N 条」（#294）
+
+- `persona render --check` / `persona update --dry-run` / `persona add --dry-run` 输出改为
+  `access: 将追加 N 条（跳过 M）→ <root>（dry-run，未写盘）`，避免「只读模式却在陈述写动作」的误导
 
 ## 0.8.0 — 2026-12-14
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 守卫模板版本：改了 wt_guard_body 就 +1（doctor 用它检测已 adopt 仓的钩子副本是否过期）
-DIA_WT_GUARD_VERSION=3
+DIA_WT_GUARD_VERSION=4
 # ============================================================================
 # dia wt —— worktree 目录形式选型 + 创建（**唯一实现**，2026-10-12）
 #
@@ -427,7 +427,7 @@ cmd_create() {
         warn "claim 失败（${claim_out}）；worktree 已创建，可稍后手动：$dia_bin claim '$dest' --worktree '$dest' --track $track"
       fi
     else
-      warn "未找到 dia，跳过 claim（track=$track）"
+      warn "未找到 dia，跳过 claim（track=${track}）"
     fi
   fi
 
@@ -1342,7 +1342,7 @@ wt_default_branch() {
 wt_guard_body() {
   cat <<'HOOKBODY'
 set -uo pipefail
-# dia-wt guard-version: 3
+# dia-wt guard-version: 4
 # 钩子名：生成的钩子用 basename $0；`dia wt guard` 用环境变量指定
 name="${DIA_WT_HOOK_NAME:-$(basename "$0")}"
 top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
@@ -1359,8 +1359,41 @@ probe="${DIA_WT_GUARD_PROBE:-0}"
 cfg="$common/dia/config.json"
 adopted=0; [ -f "$cfg" ] && adopted=1
 def=""
+def_warn=0
+push_policy_bad=0
+push_policy="refs"
 if [ "$adopted" = 1 ]; then
   def="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("defaultBranch") or "")' "$cfg" 2>/dev/null || true)"
+  # config 缺/坏 defaultBranch 时按 git 事实兜底 —— 否则自定义默认分支会悄悄失去 protected 保护
+  if [ -z "$def" ]; then
+    def="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')"
+    if [ -n "$def" ] && ! git show-ref --verify --quiet "refs/remotes/origin/$def"; then def=""; fi
+  fi
+  if [ -z "$def" ] && git show-ref --verify --quiet refs/heads/main; then def=main; fi
+  if [ -z "$def" ] && git show-ref --verify --quiet refs/heads/master; then def=master; fi
+  if [ -z "$def" ]; then def_warn=1; fi
+  # 主 checkout 的推送策略（#316）：refs（默认）/ block-all（主检出只读）/ off（只关推送闸）
+  # ⚠️ 读不出/值非法时**不得静默回落 refs**（配置闸门静默降级 = 把只读仓悄悄放开）：
+  #    无 guard 键（adopt 老仓）→ refs；有键但解析失败/值不认识 → fail-closed 到 block-all + 告警。
+  push_policy="$(python3 -c 'import json,sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    print("ERR"); raise SystemExit(0)
+g = d.get("guard")
+if g is None:
+    print("refs"); raise SystemExit(0)
+if not isinstance(g, dict):
+    print("ERR"); raise SystemExit(0)
+v = g.get("mainCheckoutPush")
+if v is None:
+    print("refs"); raise SystemExit(0)
+v = str(v).strip()
+print(v if v in ("refs", "block-all", "off") else "ERR")' "$cfg" 2>/dev/null | tail -1)"
+  case "${push_policy:-}" in
+    refs|block-all|off) ;;
+    *) push_policy="block-all"; push_policy_bad=1 ;;
+  esac
 fi
 prot=" main master develop dev $def "
 prot="${prot//  / }"
@@ -1554,25 +1587,64 @@ if [ "$adopted" = 1 ]; then
         exit 1
       fi ;;
     pre-push)
+      # 先把 stdin 全读进来再判定（#316）：只有看到目标 ref 才能区分
+      #   「删远端已合并分支 / 推 feature 分支 / 推 tag」——按 cwd 一刀切会把合法的清理动作也拦掉，
+      #   用户只能 `--no-verify` 或改走 API，反而把护栏训练成"遇到就绕"。
+      # 策略见 guard.mainCheckoutPush（在 config.json）：
+      #   refs（默认）：主 checkout 只拦 protected 分支与 tag 推送；`--delete`（含删 tag）与
+      #                 feature/release 分支放行
+      #   block-all   ：主 checkout **一律不推**（含 `--delete`；0.8.x 行为，兼容开关）
+      #   off         ：只关「主 checkout 推送闸」；protected 分支与敏感扫描仍然生效
       if [ "$is_main" = 1 ]; then
-        echo "[dia-wt] 主 checkout 禁止直接 push；请走 worktree 分支 + MR" >&2
-        exit 1
+        if [ "${push_policy_bad:-0}" = 1 ]; then
+          echo "[dia-wt] ⚠️ 读不出 guard.mainCheckoutPush（config 解析失败 / python3 不可用 / 值非法）—— 主 checkout 的 push 按 block-all 处理；合法值：refs | block-all | off" >&2
+        fi
+        if [ "${def_warn:-0}" = 1 ]; then
+          echo "[dia-wt] ⚠️ 解析不出默认分支（config.defaultBranch 缺失，且 origin/HEAD、本地 main/master 都没有）—— protected 判定可能不完整，请检查 config.json" >&2
+        fi
       fi
-      # 先把 stdin 全读进来：既要逐条判 ref / 扫敏感内容，也要原样喂给仓库自己的钩子
       push_lines=()
       while IFS= read -r line; do push_lines+=("$line"); done
-      for line in "${push_lines[@]}"; do
-        read -r _lr ls rr rs <<<"$line"
-        case "${rr:-}" in
-          refs/heads/main|refs/heads/master|refs/heads/develop|refs/heads/dev)
-            echo "[dia-wt] 禁止直接 push ${rr#refs/heads/}；请走 MR" >&2; exit 1 ;;
-        esac
-        [ -n "${ls:-}" ] || continue
-        wt_guard_scan "$ls" "${rs:-}" || exit 1
-      done ;;
+      # bash 3.2（macOS 自带）+ set -u 下 "${arr[@]}" 对空数组会报 unbound variable（git 对
+      # 「Everything up-to-date」也会调 pre-push，stdin 为空）→ 一律先判数量再展开。
+      push_count=${#push_lines[@]}
+      wt_zero=0000000000000000000000000000000000000000
+      if [ "$push_count" -gt 0 ]; then
+        for line in "${push_lines[@]}"; do
+          read -r _lr ls rr rs <<<"$line"
+          [ -n "${rr:-}" ] || continue
+          wt_deleted=0
+          case "${ls:-}" in ''|"$wt_zero") wt_deleted=1 ;; esac
+          # ① protected 分支：任何 checkout 都不许直推（含删除）。
+          #    判定用 ${prot}（含 config.defaultBranch）—— 自定义默认分支（trunk/release/…）同样受保护，
+          #    与 pre-commit 的 $prot 口径一致（否则「默认分支能推但不能提交」自相矛盾）。
+          case "$rr" in
+            refs/heads/*)
+              wt_bn="${rr#refs/heads/}"
+              case "$prot" in
+                *" $wt_bn "*) echo "[dia-wt] 禁止直接 push ${wt_bn}（protected）；请走 MR" >&2; exit 1 ;;
+              esac ;;
+          esac
+          if [ "$is_main" = 1 ] && [ "$push_policy" = "block-all" ]; then
+            # 最严档位：主 checkout 一律不推（含 --delete），与文档「主检出只读」一致
+            echo "[dia-wt] 主 checkout 禁止直接 push（guard.mainCheckoutPush=block-all）；请走 worktree 分支 + MR" >&2
+            exit 1
+          fi
+          # ② 主 checkout 上的 tag **推送**：会触发发布链路，仍拦；删 tag（--delete）无内容、不触发，放行
+          if [ "$is_main" = 1 ] && [ "$push_policy" != "off" ] && [ "$wt_deleted" = 0 ]; then
+            case "$rr" in
+              refs/tags/*)
+                echo "[dia-wt] 主 checkout 禁止直接 push tag（会触发发布链路）：$rr —— 请到 worktree 里推" >&2
+                exit 1 ;;
+            esac
+          fi
+          [ -n "${ls:-}" ] || continue
+          wt_guard_scan "$ls" "${rs:-}" || exit 1
+        done
+      fi ;;
     post-checkout)
       if [ "$is_main" = 1 ] && [[ "$prot" != *" $branch "* ]]; then
-        echo "[dia-wt] 提示：主 checkout 当前在 $branch（建议回到默认分支）" >&2
+        echo "[dia-wt] 提示：主 checkout 当前在 ${branch}（建议回到默认分支）" >&2
       fi ;;
   esac
 fi
@@ -1582,7 +1654,7 @@ fi
 if [ "${DIA_WT_IN_MANAGER_HOOK:-0}" = "1" ]; then exit 0; fi
 orig="$common/hooks/$name"
 if [ -x "$orig" ] && [ "$orig" != "$0" ]; then
-  if [ "$name" = "pre-push" ] && [ ${#push_lines[@]} -gt 0 ]; then
+  if [ "$name" = "pre-push" ] && [ "${push_count:-0}" -gt 0 ]; then
     printf '%s\n' "${push_lines[@]}" | "$orig" "$@"
     exit $?
   fi
@@ -1613,7 +1685,7 @@ wt_write_hook() {
     case "$have" in
       ''|*[!0-9]*) ;;
       *) if [ "$have" -gt "$DIA_WT_GUARD_VERSION" ]; then
-           echo "[dia-wt] ⚠️ $hooksdir/$name 模板版本（$have）高于当前 dia（$DIA_WT_GUARD_VERSION）—— 保留原钩子，避免降级" >&2
+           echo "[dia-wt] ⚠️ $hooksdir/$name 模板版本（${have}）高于当前 dia（${DIA_WT_GUARD_VERSION}）—— 保留原钩子，避免降级" >&2
            return 0
          fi ;;
     esac
@@ -1696,7 +1768,7 @@ cmd_adopt() {
   [ -n "$def" ] || def="$(wt_default_branch "$repo")"
 
   if [ "$mode" = "revert" ]; then
-    [ -f "$cfg" ] || die "未 adopt（缺 $cfg）"
+    [ -f "$cfg" ] || die "未 adopt（缺 ${cfg}）"
     local saved mgr
     saved="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("hooksPrevious") or "")' "$cfg" 2>/dev/null || true)"
     mgr="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("hooksManager") or "")' "$cfg" 2>/dev/null || true)"
@@ -1712,7 +1784,7 @@ cmd_adopt() {
 
   if [ "$mode" = "check" ]; then
     local bad=0
-    [ -f "$cfg" ] || { echo "FAIL D01 未 adopt（缺 $cfg）"; bad=1; }
+    [ -f "$cfg" ] || { echo "FAIL D01 未 adopt（缺 ${cfg}）"; bad=1; }
     # 策略 SSOT 是 config.json：默认分支以它为准（不从 remote 重猜，避免与已写入的钩子策略漂移）
     if [ -f "$cfg" ]; then
       local cfgDef; cfgDef="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("defaultBranch") or "")' "$cfg" 2>/dev/null || true)"
@@ -1720,7 +1792,7 @@ cmd_adopt() {
     fi
     local mgr2; mgr2="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("hooksManager") or "")' "$cfg" 2>/dev/null || true)"
     if [ "$mgr2" = "external" ]; then
-      echo "WARN D02 $repo 由其它 hook manager 接管（core.hooksPath=$prev），守卫未生效；建议改用 simple-git-hooks"
+      echo "WARN D02 $repo 由其它 hook manager 接管（core.hooksPath=${prev}），守卫未生效；建议改用 simple-git-hooks"
     elif [ "$mgr2" = "simple-git-hooks" ]; then
       local rcf; rcf="$(wt_hooks_rc_dir)/simple-git-hooks-rc.sh"
       [ -f "$rcf" ] || { echo "FAIL D02 缺 simple-git-hooks RC：$rcf"; bad=1; }
@@ -1735,7 +1807,7 @@ PYM
           && { echo "FAIL D03 守卫探针未拦截 $def 提交"; bad=1; }
       fi
     else
-      case "$prev" in /*) ;; *) echo "FAIL D02 本地 core.hooksPath 非绝对（$prev）"; bad=1 ;; esac
+      case "$prev" in /*) ;; *) echo "FAIL D02 本地 core.hooksPath 非绝对（${prev}）"; bad=1 ;; esac
       for h in pre-commit pre-push post-checkout; do
         [ -x "$hooksdir/$h" ] || { echo "FAIL D02 缺 $h 钩子"; bad=1; }
       done
@@ -1799,19 +1871,30 @@ RC
         git -C "$repo" config --local --unset core.hooksPath 2>/dev/null || true
         echo "[dia-wt] 清理失效的本地 core.hooksPath（$prev 已不存在）" >&2
       else
-        echo "[dia-wt] ⚠️ 本仓仍设有 core.hooksPath=$prev（会覆盖管理器钩子），请确认后移除" >&2
+        echo "[dia-wt] ⚠️ 本仓仍设有 core.hooksPath=${prev}（会覆盖管理器钩子），请确认后移除" >&2
       fi
     fi
     python3 - "$cfg" "$repo" "$def" "$template" "$prev" <<'PYG'
-import json, sys, datetime
+import json, sys, datetime, os
 cfg, repo, br, tmpl, prev = sys.argv[1:6]
-json.dump({
+data = {}
+if os.path.exists(cfg):
+    try:
+        data = json.load(open(cfg)) or {}
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+# 只更新自己拥有的字段，**保留未知键**（guard.mainCheckoutPush 等用户策略不能被 adopt 抹掉）
+data.update({
   "schema": 2, "repo": repo, "defaultBranch": br, "template": tmpl,
   "hooksManager": "simple-git-hooks", "hooksPrevious": prev or None,
   "adoptedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-}, open(cfg, "w"), ensure_ascii=False, indent=1)
+})
+json.dump(data, open(cfg, "w"), ensure_ascii=False, indent=1)
 PYG
-    echo "adopted：$repo（hook manager = simple-git-hooks；守卫经 SIMPLE_GIT_HOOKS_RC 注入）"
+  [ $? -eq 0 ] || { echo "[dia-wt] ✗ 写 config 失败：$cfg" >&2; return 1; }
+    echo "adopted：${repo}（hook manager = simple-git-hooks；守卫经 SIMPLE_GIT_HOOKS_RC 注入）"
     return 0
   fi
 
@@ -1819,14 +1902,24 @@ PYG
   # 若该仓已有**别人**的本地 hooksPath（husky/.githooks 等），不抢占：只报告，交由转为 simple-git-hooks 处理。
   if [ -n "$prev" ] && [ "$prev" != "$hooksdir" ]; then
     python3 - "$cfg" "$repo" "$def" "$template" "$prev" <<'PYG'
-import json, sys, datetime
+import json, sys, datetime, os
 cfg, repo, br, tmpl, prev = sys.argv[1:6]
-json.dump({
+data = {}
+if os.path.exists(cfg):
+    try:
+        data = json.load(open(cfg)) or {}
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+data.update({
   "schema": 2, "repo": repo, "defaultBranch": br, "template": tmpl,
   "hooksManager": "external", "hooksPrevious": prev,
   "adoptedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-}, open(cfg, "w"), ensure_ascii=False, indent=1)
+})
+json.dump(data, open(cfg, "w"), ensure_ascii=False, indent=1)
 PYG
+  [ $? -eq 0 ] || { echo "[dia-wt] ✗ 写 config 失败：$cfg" >&2; return 1; }
     echo "[dia-wt] ⚠️ $repo 的 core.hooksPath=$prev 由其它管理器管理，未接管（守卫不生效）；建议改用 simple-git-hooks（见 docs/worktree.md）" >&2
     return 0
   fi
@@ -1842,16 +1935,27 @@ PYG
   wt_write_hook "$hooksdir" post-checkout "$def" "$chain"
   git -C "$repo" config --local core.hooksPath "$hooksdir"
   python3 - "$cfg" "$repo" "$def" "$template" "$prev" "$chain" <<'PYG'
-import json, sys, datetime
+import json, sys, datetime, os
 cfg, repo, br, tmpl, prev, chain = sys.argv[1:7]
-json.dump({
+data = {}
+if os.path.exists(cfg):
+    try:
+        data = json.load(open(cfg)) or {}
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+# 只更新自己拥有的字段，保留 guard.* 等用户策略
+data.update({
   "schema": 2, "repo": repo, "defaultBranch": br, "template": tmpl,
   "hooksManager": "local", "hooksPath": cfg.rsplit("/",1)[0] + "/hooks",
   "hooksPrevious": prev or None, "hooksChain": chain,
   "adoptedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-}, open(cfg, "w"), ensure_ascii=False, indent=1)
+})
+json.dump(data, open(cfg, "w"), ensure_ascii=False, indent=1)
 PYG
-  echo "adopted：$repo（守卫 = 仓库本地钩子 $hooksdir）"
+  [ $? -eq 0 ] || { echo "[dia-wt] ✗ 写 config 失败：$cfg" >&2; return 1; }
+  echo "adopted：${repo}（守卫 = 仓库本地钩子 ${hooksdir}）"
   return 0
   # 保留首次 adopt 记下的 hooksPrevious（重复 apply 时 prev 已是我们自己的 hooksdir）
   local savedPrev=""
@@ -1862,20 +1966,29 @@ PYG
   [ -n "$chain" ] || chain="$common/hooks"
   [ -f "$cfg" ] && cp "$cfg" "$cfgdir/config.json.bak.$(date +%s)"
   python3 - "$cfg" "$repo" "$def" "$template" "$hooksdir" "$prev" "$chain" <<'PY'
-import json, sys, datetime
+import json, sys, datetime, os
 cfg, repo, br, tmpl, hooks, prev, chain = sys.argv[1:8]
-data = {
+data = {}
+if os.path.exists(cfg):
+    try:
+        data = json.load(open(cfg)) or {}
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+data.update({
   "schema": 1, "repo": repo, "defaultBranch": br, "template": tmpl,
   "hooksPath": hooks, "hooksPrevious": prev or None, "hooksChain": chain,
   "adoptedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-}
+})
 json.dump(data, open(cfg, "w"), ensure_ascii=False, indent=1)
 PY
+  [ $? -eq 0 ] || { echo "[dia-wt] ✗ 写 config 失败：$cfg" >&2; return 1; }
   wt_write_hook "$hooksdir" pre-commit "$def" "$chain"
   wt_write_hook "$hooksdir" pre-push "$def" "$chain"
   wt_write_hook "$hooksdir" post-checkout "$def" "$chain"
   git -C "$repo" config --local core.hooksPath "$hooksdir"
-  echo "adopted：$repo（hooksPath=$hooksdir）"
+  echo "adopted：${repo}（hooksPath=${hooksdir}）"
 }
 
 cmd_doctor() {
@@ -1931,7 +2044,7 @@ RC
       wt_write_hook "$hooksdir" post-checkout "$def" "$fixChain"
       [ "$prev" = "$hooksdir" ] || git -C "$repo" config --local core.hooksPath "$hooksdir"
       prev="$hooksdir"
-      [ "$json" = 0 ] && echo "FIX $repo 钩子已重装（chain=$fixChain）"
+      [ "$json" = 0 ] && echo "FIX $repo 钩子已重装（chain=${fixChain}）"
     fi
     local bad=0 mcfg=""
     [ -f "$cfg" ] || { echo "FAIL D01 $repo 未 adopt"; bad=1; }
@@ -1940,12 +2053,12 @@ RC
     ghp="$(git config --global --get core.hooksPath 2>/dev/null || true)"
     # D20 全局配置残留：旧版把守卫装到全局 hooksPath；现在改为每仓本地，必须清掉
     if [ -n "$ghp" ] && [ -f "$ghp/pre-commit" ] && grep -q "dia-wt guard" "$ghp/pre-commit" 2>/dev/null; then
-      echo "FAIL D20 全局 core.hooksPath 仍指向 dia 旧钩子目录（$ghp）；执行 git config --global --unset core.hooksPath"
+      echo "FAIL D20 全局 core.hooksPath 仍指向 dia 旧钩子目录（${ghp}）；执行 git config --global --unset core.hooksPath"
       bad=1
     fi
     mgr2="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("hooksManager") or "")' "$cfg" 2>/dev/null || true)"
     if [ "$mgr2" = "external" ]; then
-      echo "WARN D02 $repo 由其它 hook manager 接管（core.hooksPath=$prev），守卫未生效；建议改用 simple-git-hooks"
+      echo "WARN D02 $repo 由其它 hook manager 接管（core.hooksPath=${prev}），守卫未生效；建议改用 simple-git-hooks"
     elif [ "$mgr2" = "simple-git-hooks" ]; then
       local rcf; rcf="$(wt_hooks_rc_dir)/simple-git-hooks-rc.sh"
       [ -f "$rcf" ] || { echo "FAIL D02 $repo 缺 simple-git-hooks RC：$rcf"; bad=1; }
@@ -1955,7 +2068,7 @@ RC
           && { echo "FAIL D03 $repo 守卫探针未拦截 $def 提交"; bad=1; }
       fi
     else
-      case "$prev" in /*) ;; *) echo "FAIL D02 $repo 本地 core.hooksPath 非绝对（$prev）"; bad=1 ;; esac
+      case "$prev" in /*) ;; *) echo "FAIL D02 $repo 本地 core.hooksPath 非绝对（${prev}）"; bad=1 ;; esac
       for h in pre-commit pre-push post-checkout; do
         [ -x "$hooksdir/$h" ] || { echo "FAIL D02 $repo 缺 $h"; bad=1; }
       done
@@ -1963,7 +2076,7 @@ RC
       local hv=""
       [ -f "$hooksdir/pre-push" ] && hv="$(sed -n 's/^# dia-wt guard-version: //p' "$hooksdir/pre-push" | head -1)"
       if [ "$hv" != "$DIA_WT_GUARD_VERSION" ]; then
-        echo "WARN D21 $repo 钩子模板过期（${hv:-无标记} != $DIA_WT_GUARD_VERSION）；修复：dia wt adopt $repo --apply"
+        echo "WARN D21 $repo 钩子模板过期（${hv:-无标记} != ${DIA_WT_GUARD_VERSION}）；修复：dia wt adopt $repo --apply"
       fi
       if [ -n "$def" ] && wt_is_main_checkout "$repo" && [ "$(git -C "$repo" symbolic-ref --short HEAD 2>/dev/null)" = "$def" ]; then
         ( cd "$repo" && DIA_WT_GUARD_PROBE=1 "$hooksdir/pre-commit" >/dev/null 2>&1 ) \
@@ -2011,7 +2124,7 @@ cmd_gate() {
   [ -z "$(git -C "$wt" status --porcelain)" ] || { echo "gate FAIL: worktree 有未提交改动"; return 1; }
   local ahead; ahead="$(git -C "$wt" rev-list --count "origin/${def}..HEAD" 2>/dev/null || echo 0)"
   [ "$ahead" -gt 0 ] || { echo "gate FAIL: 相对 origin/${def} 没有提交"; return 1; }
-  echo "gate OK：$feature（ahead origin/${def} = $ahead）"
+  echo "gate OK：${feature}（ahead origin/${def} = ${ahead}）"
 }
 
 

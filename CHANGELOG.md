@@ -4,6 +4,23 @@
 
 ## Unreleased
 
+### feat(wt): 主 checkout 的 push 按目标 ref 判定（#316）
+
+- 钩子改为**先读 stdin 再看目标 ref**：`pre-push` 原来在 `is_main` 时无条件 `exit 1`，
+  连"删远端已合并分支"都拦（实测 14 天 251 次真实 push 里，主 checkout 仅 13 次：11 次 `--delete` + 2 次 release 分支）
+- 新默认 `guard.mainCheckoutPush=refs`：只拦 protected 分支（含自定义 `defaultBranch`）与 **tag 推送**；
+  `--delete`（含删 tag）与 feature/release 分支放行；`block-all` = 主检出只读（**含 `--delete`**），
+  `off` 只关推送闸（protected 与敏感扫描仍生效）
+- 红队加固（两轮对抗 review）：
+  - 读不出/值非法 → **fail-closed 到 `block-all`**，且告警只在「pre-push + 主 checkout」真正生效的场景打
+  - `adopt --apply` / `doctor --fix` 改为**读-合并-写** config（保留 `guard.*` 与未知键；顶层非 dict 先归零）
+  - 修 bash 3.2 空 stdin（`Everything up-to-date`）的 `unbound variable` 硬失败
+  - 修 **`$var` 后紧跟全角括号**（`（`/`）`）在 bash 3.2 + UTF-8 下被吞进变量名的 pre-existing 崩溃 ——
+    stock macOS 上 `dialect adopt --apply` / `doctor` 原本 rc=1，直接破坏「升级后刷新钩子」这条路径
+  - `config.defaultBranch` 缺失时按 git 事实兜底（`origin/HEAD` → 本地 `main`/`master`），仍解析不出则告警
+- 钩子体 → `guard-version: 4`（升级后 `dia wt adopt <repo> --apply` 刷新）
+- 回归：`adopt.test.sh` 覆盖 feature 放行 / `--delete` 放行 / tag 拦 / protected 拦 / `block-all` / `off`
+
 ### fix(wt): pre-push 敏感扫描按「更近基线」取范围（#282）
 
 - **rebase 后 force-push 不再把 main 已有历史当新增扫**：原实现以 remote sha 为基线（`$wt_rs..$wt_ls`），

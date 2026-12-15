@@ -26,8 +26,21 @@ dia wt adopt --all --apply     # 批量：仓根下所有主 checkout（跳过 *
 | 钩子 | 规则 |
 |---|---|
 | `pre-commit` | 主 checkout 上、分支属于 protected（默认分支 + main/master/develop/dev）→ 拒绝 |
-| `pre-push` | 主 checkout 上**任何 push**（含 tag / feature 分支）→ 拒绝；推 `main/master/develop/dev` → 拒绝；并对推送内容做敏感信息扫描 |
+| `pre-push` | 推 protected（默认分支 + `main/master/develop/dev`）→ 拒绝；主 checkout 上**推 tag** → 拒绝；主 checkout 上**删远端分支/tag、推 feature·release 分支 → 放行**（#316）；并对推送内容做敏感信息扫描 |
 | `post-checkout` | 主 checkout 切到非默认分支 → 黄色提示（不阻断） |
+
+主 checkout 的推送口径由 `config.json` 的 `guard.mainCheckoutPush` 控制（#316）：
+
+| 值 | 主 checkout 上允许 | 典型场景 |
+| --- | --- | --- |
+| `refs`（默认） | 删远端分支/tag、推 feature/release 分支；拦 protected 分支与 **tag 推送** | 分支清理不该被逼去 `--no-verify`（实测 14 天 251 次真实 push 里 95% 已在 worktree，主 checkout 仅 13 次：11 次 `--delete` + 2 次 release 分支） |
+| `block-all` | **一律不推（含 `--delete`）**（0.8.x 行为，兼容开关） | 需要"主检出只读"的严格场景 |
+| `off` | **只关主 checkout 的推送闸**；protected 分支与敏感扫描仍生效 | 应急排查 |
+
+> 配置读不出/值非法时 **fail-closed 到 `block-all`** 并在 stderr 告警（配置闸门不许静默降级）。
+
+> 「按 cwd 一刀切」的问题：钩子在**读 stdin 之前**就 `exit 1`，连"删哪条 ref"都没看，导致最安全的清理动作被拦，
+> 用户只能改走 API / `--no-verify` —— 护栏被训练成"遇到就绕"，真实风险信号反而被稀释。
 
 pre-push 的敏感扫描按**固定顺序**判定（`packages/wt/bin/dia-wt` `wt_guard_scan`）：
 

@@ -79,6 +79,25 @@ grep -q 'export DIA_JOB_ROOT' "$WRAPPER" && ok "wrapper 导出 DIA_JOB_ROOT" || 
 run install hello --cmd 'echo hi' --interval 300 --allow-unstable >/dev/null 2>&1
 [ "$(grep -cF '# dia-job:hello' "$CRON_TABLE")" = 1 ] && ok "重复 install 幂等（单条）" || bad "重复 install 产生了多条"
 
+echo "── adopt：登记包自管的任意 unit（#273）──"
+# 旧实现把参数当 name 拼 `local.dia-job-<name>.service`，且传 `x.service` 时把后缀当 name 剥掉
+# → 注册出名为 `service` 的脏键、list 显示 absent/not-running（实际 unit 在跑）。
+SVC_DIR="$HOME_DIR/.config/systemd/user"; mkdir -p "$SVC_DIR"
+: > "$SVC_DIR/dws-hub.service"
+out="$(run adopt dws-hub.service --type service 2>&1)"; rc=$?
+[ "$rc" = 0 ] && ok "adopt 完整 unit 名（dws-hub.service）rc=0" || bad "adopt 完整 unit 名 rc=$rc：$out"
+[ "$(reg_field dws-hub backend)" = systemd ] && ok "registry 键 = dws-hub（去后缀）" || bad "registry 键不是 dws-hub"
+[ -z "$(reg_field service backend)" ] && ok "不再注册 'service' 脏键" || bad "仍注册了 'service' 脏键"
+[ "$(reg_field dws-hub label)" = "dws-hub" ] && ok "registry label 不带后缀（_sched_state 拼 .service）" || bad "registry label=$(reg_field dws-hub label)"
+out="$(run list 2>&1)"; printf '%s' "$out" | grep -q 'dws-hub' && ok "list 显示 dws-hub" || bad "list 缺 dws-hub：$out"
+printf '%s' "$out" | grep -q 'not-running' || printf '%s' "$out" | grep -q 'running' \
+  && ok "list 调度态按真 unit 探测（非 absent）" || bad "list 调度态异常：$out"
+: > "$SVC_DIR/other.service"
+run adopt other --unit other.service --type service >/dev/null 2>&1
+[ "$(reg_field other backend)" = systemd ] && ok "adopt --unit 显式形式可用" || bad "adopt --unit 形式失败"
+run adopt "" >/dev/null 2>&1; rc=$?
+[ "$rc" = 2 ] && ok "空参数 fail-fast（rc=2）" || bad "空参数未拒绝（rc=$rc）"
+
 echo "── periodic：calendar + weekdays ──"
 run install daily --cmd 'echo d' --calendar 09:30 --weekdays 1-5 --allow-unstable --desc "日历任务" >/dev/null 2>&1
 grep -F '# dia-job:daily' "$CRON_TABLE" | grep -q '^30 9 \* \* 1,2,3,4,5' && ok "calendar+weekdays → 30 9 * * 1,2,3,4,5" \

@@ -1465,30 +1465,78 @@ cmd_uninstall() {
 
 
 cmd_adopt() {
-  local label="${1:-}"; shift || true
-  case "$label" in -*) echo "用法：yan-task adopt <launchd-label> [--desc 说明]（label 不能以 - 开头）" >&2; return 2 ;; esac
-  local desc="" type="periodic" cmd=""
-  while [ $# -gt 0 ]; do case "$1" in --desc) desc="$2"; shift 2 ;; --type) type="$2"; shift 2 ;; --cmd) cmd="$2"; shift 2 ;; *) shift ;; esac; done
-  [ -n "$label" ] || { echo "用法：yan-task adopt <launchd-label> [--desc 说明] [--type periodic|service]" >&2; return 2; }
-  if [ "$PLATFORM" = macos ] && ! launchctl print "gui/$UID_NUM/$label" >/dev/null 2>&1; then
-    echo "  ⚠️ $label 当前未加载（仍登记，便于 status/bootstrap 可见）"
-  fi
-  local short="${label##*.}" backend="launchd"
+  local arg="${1:-}"; shift || true
+  case "$arg" in -*) echo "用法：dia job adopt <label|unit> [--unit <unit>] [--label <label>] [--desc 说明]（不能以 - 开头）" >&2; return 2 ;; esac
+  local desc="" type="periodic" cmd="" unit_opt="" label_opt=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --desc) desc="${2:-}"; shift 2 ;;
+      --type) type="${2:-}"; shift 2 ;;
+      --cmd) cmd="${2:-}"; shift 2 ;;
+      --unit) unit_opt="${2:-}"; shift 2 ;;
+      --label) label_opt="${2:-}"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  # #273：登记「包自管的任意 unit」（如 dws-hub.service）——旧实现把参数当 name 拼成
+  #   `local.dia-job-<name>.service`，既探测不到真 unit，传 `x.service` 时还会把 `.service`
+  #   当后缀剥掉、注册出名为 `service` 的脏键（list 里显示 absent/not-running，误导）。
+  local target="${unit_opt:-$arg}"
+  [ -n "$target" ] || { echo "用法：dia job adopt <label|unit> [--unit <unit>] [--label <label>] [--desc 说明] [--type periodic|service]" >&2; return 2; }
+
+  # 拆成 (name=registry 键, unit=调度器里的完整条目名)：
+  #   · 完整 unit（`dws-hub.service` / `dws-hub.timer`）→ name 去后缀，unit 保留全名
+  #   · launchd label（`com.x.y`）→ 沿用旧语义 name = 最后一段
+  #   · 纯名字 → name == label
+  local name="" unit=""
+  case "$target" in
+    *.service|*.timer) unit="$target"; name="${target%.*}" ;;
+    *.*) name="${target##*.}" ;;
+    *) name="$target" ;;
+  esac
+  case "$name" in
+    ''|.|..|*[!A-Za-z0-9._-]*)
+      echo "✗ 非法任务名：'$name'（只允许字母数字与 . _ -；登记 systemd unit 请传完整名，如 dws-hub.service）" >&2
+      return 2 ;;
+  esac
+
+  local backend="launchd"
   case "$PLATFORM" in
     linux|wsl)
-      if [ "$type" = service ]; then backend=systemd
-      elif [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/${label}.timer" ]; then backend=systemd-timer
+      if [ -n "$unit" ]; then
+        case "$unit" in *.timer) backend=systemd-timer ;; *) backend=systemd ;; esac
+      elif [ "$type" = service ]; then backend=systemd
+      elif [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/${target}.timer" ]; then backend=systemd-timer
       else backend=cron; fi ;;
   esac
-  if [ "$backend" = systemd ] && [ ! -f "$(unit_path "$short")" ]; then
-    echo "  ⚠️ 未找到 unit：$(unit_path "$short")（仍登记，便于 status/selfcheck 可见）"
-  elif [ "$backend" = systemd-timer ] && [ ! -f "$(timer_unit_path "$short")" ]; then
-    echo "  ⚠️ 未找到 timer：$(timer_unit_path "$short")（仍登记，便于 status/selfcheck 可见）"
-  elif [ "$backend" = cron ] && ! cron_present "$short"; then
-    echo "  ⚠️ crontab 里没有 $(_cron_marker "$short") 条目（仍登记；adopted 条目由对方维护）"
+
+  # registry 的 label 口径随 backend 走：systemd 侧用**不带后缀**的名字（_sched_state 拼 `${label}.service`），
+  # launchd 侧用完整 label（plist 文件名）。
+  local label=""
+  case "$backend" in
+    systemd|systemd-timer) label="$name" ;;
+    *) label="${label_opt:-$target}" ;;
+  esac
+
+  # 载体探测：systemd 用真实 unit 全名（含 --unit 指定的任意 unit），不再拼 local.dia-job-<name>
+  local unit_file=""
+  case "$backend" in
+    systemd) unit_file="$(_unit_dir)/${unit:-${label}.service}" ;;
+    systemd-timer) unit_file="$(_unit_dir)/${unit:-${label}.timer}" ;;
+  esac
+
+  if [ "$PLATFORM" = macos ] && [ "$backend" = launchd ] && ! launchctl print "gui/$UID_NUM/$label" >/dev/null 2>&1; then
+    echo "  ⚠️ $label 当前未加载（仍登记，便于 status/bootstrap 可见）"
   fi
-  reg_set "$short" "$(json json type="$type" backend="$backend" label="$label" adopted=true desc="$desc" cmd="$cmd")"
-  echo "ADOPTED ${short}（label=${label}，backend=${backend}）"
+  if [ "$backend" = systemd ] && [ ! -f "$unit_file" ]; then
+    echo "  ⚠️ 未找到 unit：$unit_file（仍登记，便于 status/selfcheck 可见）"
+  elif [ "$backend" = systemd-timer ] && [ ! -f "$unit_file" ]; then
+    echo "  ⚠️ 未找到 timer：$unit_file（仍登记，便于 status/selfcheck 可见）"
+  elif [ "$backend" = cron ] && ! cron_present "$name"; then
+    echo "  ⚠️ crontab 里没有 $(_cron_marker "$name") 条目（仍登记；adopted 条目由对方维护）"
+  fi
+  reg_set "$name" "$(json json type="$type" backend="$backend" label="$label" adopted=true desc="$desc" cmd="$cmd")"
+  echo "ADOPTED ${name}（label=${label}，backend=${backend}）"
 }
 
 

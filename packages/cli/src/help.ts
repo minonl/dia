@@ -431,8 +431,10 @@ usage:
     `用法: dia job uninstall <name>   # 下线一个任务：删调度载体（plist/unit/cron）+ 包装脚本 + 登记
       只删本 job 根名下的条目；plist 属于其它根时会跳过并提示（避免误删）。`,
   "job adopt":
-    `用法: dia job adopt <launchd-label> [--desc 说明] [--type periodic|service] [--cmd '<shell>']
-      # 只登记已存在的调度条目（adopted：不接管其 plist，卸载时也不删）`,
+    `用法: dia job adopt <label|unit> [--unit <unit>] [--label <label>] [--desc 说明] [--type periodic|service] [--cmd '<shell>']
+      # 只登记已存在的调度条目（adopted：不接管其 plist/unit，卸载时也不删）
+      # systemd：可传完整 unit 名（如 dws-hub.service / dws-hub.timer），也可 --unit 显式指定；
+      #   登记键 = unit 去后缀，label 不带后缀（status/list 按真 unit 探测）`,
   "job bootstrap":
     `用法: dia job bootstrap [--dry-run]   # 幂等重建本边界全部条目（registry 兜底恢复入口）`,
   "job gc":

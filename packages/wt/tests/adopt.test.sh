@@ -38,13 +38,14 @@ bash "$WT" doctor "$R" >/dev/null 2>&1 && ok "doctor 通过" || bad "doctor 失�
 # D21 钩子模板漂移：dia 升级后旧钩子副本不会自动刷新
 python3 - "$R/.git/dia/hooks/pre-push" <<'PY'
 import sys
-p=sys.argv[1]; s=open(p).read().replace("guard-version: 2","guard-version: 1")
+p=sys.argv[1]; import re; s=re.sub(r"guard-version: \d+","guard-version: 1",open(p).read())
 open(p,"w").write(s)
 PY
 out="$(bash "$WT" doctor "$R" 2>&1)"
 printf '%s' "$out" | grep -q 'D21' && ok "doctor 报钩子模板过期" || bad "doctor 未报钩子模板过期"
 bash "$WT" doctor "$R" --fix >/dev/null 2>&1
-grep -q 'guard-version: 2' "$R/.git/dia/hooks/pre-push" && ok "doctor --fix 刷新钩子模板" || bad "doctor --fix 未刷新钩子模板"
+cur="$(sed -n 's/^# dia-wt guard-version: //p' "$R/.git/dia/hooks/pre-push" | head -1)"
+[ "$cur" = "$(sed -n 's/^DIA_WT_GUARD_VERSION=//p' "$WT" | head -1)" ] && ok "doctor --fix 刷新钩子模板" || bad "doctor --fix 未刷新钩子模板（=$cur）"
 
 echo b > "$R/b.txt"; git -C "$R" add b.txt
 if git -C "$R" commit -qm should-block 2>/dev/null; then bad "主 checkout main 提交未被拦截"; else ok "主 checkout main 提交被拦截"; fi
@@ -195,6 +196,39 @@ printf '# comment\n\n%s\n' "$TOKEN" > "$WL"
 printf 'x=%s\n' "$(printf '%s' "$TOKEN" | tr 'a-z' 'A-Z')" > "$SCAN_W/word-block.md"; commit_scan word-block
 try_push; if [ $? -ne 0 ] && grep -q 'private-wordlist' "$TD/push.err"; then ok "私有词表命中（.md，大小写不敏感）阻断"; else bad "私有词表未阻断"; fi
 undo_scan
+rm -f "$WL"
+
+# ── #282 回归：rebase 后 force-push 不得把 main 历史当新增扫（2026-12-01）─────────
+# 场景：main 上**已有**词表 token（历史），feature 分支 rebase 到最新 main 后 force-push。
+# 原实现以 remote sha 为基线（`$wt_rs..$wt_ls`）→ range 退化成「远端旧提交 → 最新 main + 我方提交」，
+# 把 main 上已有历史当本次新增扫 → 必然误报，逼用户 `DIA_SENSITIVE_FILE=/dev/null` 降级（反而拆防护）。
+# 判据：merge-base 口径下，main 已有 token 不阻断；本分支**新增**的 token 仍必须阻断。
+# 归位：前面的用例会在 feat/y 上留下含词表 token 的提交（word-allow 那条是在**未配词表**时提交的），
+# 不归位的话「本分支自有提交」本身就命中 → 用例会假红（与本 #282 无关）。
+git -C "$SCAN_W" reset -q --hard "$(git -C "$R" rev-parse main)"
+echo c > "$SCAN_W/c.txt"   # 保留 c.txt：后面 gate 用例还依赖它
+git -C "$SCAN_W" add -A && git -C "$SCAN_W" commit -qm "feat clean" >/dev/null 2>&1
+# 归位后是「回退」，远端 feat/y 仍有旧提交 → 必须 -f（夹具专用）
+git -C "$SCAN_W" push -q -f origin feat/y 2>/dev/null || bad "夹具：干净基线推送失败"
+
+printf '# 词表\n%s\n' "$TOKEN" > "$WL"
+printf 'main=%s\n' "$TOKEN" > "$R/main-token.txt"
+git -C "$R" add main-token.txt && git -C "$R" commit -qm "main token" --no-verify >/dev/null 2>&1
+git -C "$R" push --no-verify -q origin main 2>/dev/null || bad "夹具：main 推送失败"
+git -C "$SCAN_W" fetch -q origin main 2>/dev/null || true
+git -C "$SCAN_W" rebase -q origin/main >/dev/null 2>&1 || bad "夹具：rebase 失败"
+# force-with-lease 依赖本地 remote-tracking：夹具直接 update-ref 远端，需先 fetch 对齐（否则报 stale info，
+# 不是守卫拦的，会把上一条用例的 stderr 误读成本次结论）
+git -C "$SCAN_W" fetch -q origin feat/y 2>/dev/null || true
+: > "$TD/push.err"
+git -C "$SCAN_W" push -q --force-with-lease origin feat/y >"$TD/push.out" 2>"$TD/push.err"; rc=$?
+if [ "$rc" = 0 ]; then ok "rebase 后 force-push 不误报 main 历史（#282）"; else bad "rebase 后 force-push 被误拦（#282 未修）"; sed -n '1,4p' "$TD/push.err" | sed 's/^/     | /'; fi
+# 反例：本分支新增的 token 仍必须阻断（修 #282 不能顺带削弱扫描面）
+printf 'mine=%s\n' "$TOKEN" > "$SCAN_W/branch-token.txt"; commit_scan branch-token
+: > "$TD/push.err"
+git -C "$SCAN_W" push -q --force-with-lease origin feat/y >"$TD/push.out" 2>"$TD/push.err"; rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'private-wordlist' "$TD/push.err"; then ok "本分支新增 token 仍阻断（#282 未削弱扫描）"; else bad "修 #282 后本分支 token 未被阻断"; fi
+git -C "$SCAN_W" reset -q --hard HEAD~1
 rm -f "$WL"
 
 # adopt --all

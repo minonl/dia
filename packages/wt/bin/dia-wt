@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 守卫模板版本：改了 wt_guard_body 就 +1（doctor 用它检测已 adopt 仓的钩子副本是否过期）
-DIA_WT_GUARD_VERSION=2
+DIA_WT_GUARD_VERSION=3
 # ============================================================================
 # dia wt —— worktree 目录形式选型 + 创建（**唯一实现**，2026-10-12）
 #
@@ -1342,7 +1342,7 @@ wt_default_branch() {
 wt_guard_body() {
   cat <<'HOOKBODY'
 set -uo pipefail
-# dia-wt guard-version: 2
+# dia-wt guard-version: 3
 # 钩子名：生成的钩子用 basename $0；`dia wt guard` 用环境变量指定
 name="${DIA_WT_HOOK_NAME:-$(basename "$0")}"
 top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
@@ -1396,10 +1396,26 @@ prot="${prot//  / }"
 #     属于 git 客户端协议，任何 echo 都可能打断握手）。告警/阻断各最多 5 条 + 省略提示。
 wt_guard_scan() {
 wt_ls="$1"; wt_rs="$2"; wt_range=""; wt_base=""
-if [ -n "$wt_rs" ] && [ "$wt_rs" != "0000000000000000000000000000000000000000" ] && git cat-file -e "$wt_rs" 2>/dev/null; then
-  wt_range="$wt_rs..$wt_ls"
+# 扫描范围一律以 **merge-base 到默认分支** 为准（#282，2026-12-01）：
+#   原实现优先用 remote sha（`$wt_rs..$wt_ls`）。rebase 后 `$wt_rs` 是远端分支的**旧提交**，
+#   而 `$wt_ls` 是「最新 main 的 N 个提交 + 我方提交」→ range 退化成「整条分支相对旧提交」，
+#   把 main 上**已有历史**当成本次新增扫；main 历史里若有词表 token（本仓常见）就必然误报，
+#   逼用户用 `DIA_SENSITIVE_FILE=/dev/null` 降级 —— 误报反而拆了这层防护。
+#   merge-base 口径：fast-forward push 时与原逻辑等价（main 已有内容本就不该扫），
+#   只有 rebase/force-push 场景才变正确。
+# 删分支推送（`$wt_ls` 全 0）/ 非 commit 对象定不出范围 → 空 diff 放行（与既有行为一致，不误拦）。
+if [ -z "$wt_ls" ] || [ "$wt_ls" = "0000000000000000000000000000000000000000" ]; then
+  wt_range=""
 else
-  wt_base="$(git merge-base "$wt_ls" "origin/HEAD" 2>/dev/null || git merge-base "$wt_ls" main 2>/dev/null || true)"
+  # 默认分支解析顺序：origin/HEAD（且 ref 仍在）→ origin/main → 本地 main → origin/HEAD 兜底
+  wt_def="$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null | sed 's#^origin/##')"
+  if [ -n "$wt_def" ] && ! git show-ref --verify --quiet "refs/remotes/origin/$wt_def"; then wt_def=""; fi
+  if [ -z "$wt_def" ] && git show-ref --verify --quiet refs/remotes/origin/main; then wt_def="main"; fi
+  if [ -n "$wt_def" ]; then
+    wt_base="$(git merge-base "$wt_ls" "origin/$wt_def" 2>/dev/null || git merge-base "$wt_ls" "$wt_def" 2>/dev/null || true)"
+  else
+    wt_base="$(git merge-base "$wt_ls" "origin/HEAD" 2>/dev/null || true)"
+  fi
   if [ -n "$wt_base" ]; then wt_range="$wt_base..$wt_ls"; else wt_range="$wt_ls^..$wt_ls"; fi
 fi
 # 临时文件：优先 TMPDIR（macOS 每个用户独立），失败退回 .git 目录（必然可写）

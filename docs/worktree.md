@@ -38,7 +38,12 @@ pre-push 的敏感扫描按**固定顺序**判定（`packages/wt/bin/dia-wt` `wt
 
 告警与阻断**只写 stderr**（stdout 属于 git 协议，保持空白），最多 5 条 + 「另有 N 条已省略」。
 词表命中只报「第几条」，**不回显 token**；词表缺失/为空时该项静默跳过。
-> 升级 dia 后，已 adopt 的仓需要重跑 `dia wt adopt <repo> --apply`（或 `--all --apply`）刷新钩子副本。
+
+**扫描范围**：`merge-base(HEAD, 默认分支)..HEAD`（#282）。fast-forward push 与原「remote sha 基线」等价，
+rebase / `--force-with-lease` 时才正确 —— 否则会把 main 上已有历史当本次新增扫，命中词表就必然误报。
+
+> 升级 dia 后，已 adopt 的仓需要重跑 `dia wt adopt <repo> --apply`（或 `--all --apply`）刷新钩子副本
+> （钩子体版本见 `guard-version:`，`dia wt doctor` 的 D21 会在版本不符时提醒）。
 已知缺口（不阻断）：二进制文件（无 `+` 行）、`diff.renames=true` 下的重命名只扫变更行、删分支推送 / root commit 定不出 range 时空 diff 放行。
 
 **钩子链**：本地钩子先跑守卫，再执行 `<common>/hooks/<name>`（simple-git-hooks 等管理器生成处）；`pre-push` 的 stdin 原样转发。

@@ -4,7 +4,20 @@
 
 ## Unreleased
 
-（暂无）
+### fix(wt): pre-push 敏感扫描按 merge-base 取范围（#282）
+
+- **rebase 后 force-push 不再把 main 已有历史当新增扫**：原实现以 remote sha 为基线（`$wt_rs..$wt_ls`），
+  rebase 后该基线退化为「远端旧提交」，range 变成整条分支 → 命中 main 上既有的词表 token（本仓常见），
+  推送被误阻断，用户被迫 `DIA_SENSITIVE_FILE=/dev/null` 降级（误报反而拆了这层防护）。
+  现一律取 `merge-base(HEAD, 默认分支)..HEAD`：fast-forward push 与原口径等价，rebase/force-push 才变正确。
+- 扫描面未削弱：本分支**新增**的词表 token 仍阻断（回归用例内附反例）
+- 钩子体变更 → `guard-version: 3`：升级后需 `dia wt adopt <repo> --apply` 刷新钩子副本（`dia wt doctor` D21 会提醒）
+- 回归：`packages/wt/tests/adopt.test.sh` 新增「rebase 后 force-push 不误报 main 历史（#282）」
+
+### fix(persona): 只读模式不再打印「access: 追加 N 条」（#294）
+
+- `persona render --check` / `persona update --dry-run` / `persona add --dry-run` 输出改为
+  `access: 将追加 N 条（跳过 M）→ <root>（dry-run，未写盘）`，避免「只读模式却在陈述写动作」的误导
 
 ## 0.8.0 — 2026-12-14
 

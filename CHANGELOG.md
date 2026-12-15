@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+（暂无）
+
+## 0.9.0 — 2026-12-15
+
 ### fix(job): `job adopt` 支持登记任意 systemd unit（#273）
 
 - 旧实现把参数当 name 拼 `local.dia-job-<name>.service`，探测不到真 unit；传 `x.service` 时还会把

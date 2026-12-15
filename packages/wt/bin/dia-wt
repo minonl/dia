@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 守卫模板版本：改了 wt_guard_body 就 +1（doctor 用它检测已 adopt 仓的钩子副本是否过期）
-DIA_WT_GUARD_VERSION=3
+DIA_WT_GUARD_VERSION=4
 # ============================================================================
 # dia wt —— worktree 目录形式选型 + 创建（**唯一实现**，2026-10-12）
 #
@@ -1342,7 +1342,7 @@ wt_default_branch() {
 wt_guard_body() {
   cat <<'HOOKBODY'
 set -uo pipefail
-# dia-wt guard-version: 3
+# dia-wt guard-version: 4
 # 钩子名：生成的钩子用 basename $0；`dia wt guard` 用环境变量指定
 name="${DIA_WT_HOOK_NAME:-$(basename "$0")}"
 top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
@@ -1359,8 +1359,11 @@ probe="${DIA_WT_GUARD_PROBE:-0}"
 cfg="$common/dia/config.json"
 adopted=0; [ -f "$cfg" ] && adopted=1
 def=""
+push_policy="refs"
 if [ "$adopted" = 1 ]; then
   def="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("defaultBranch") or "")' "$cfg" 2>/dev/null || true)"
+  # 主 checkout 的推送策略（#316）：refs（默认）/ block-all（0.8.x 兼容）/ off
+  push_policy="$(python3 -c 'import json,sys;g=(json.load(open(sys.argv[1])).get("guard") or {});v=str(g.get("mainCheckoutPush") or "refs");print(v if v in ("refs","block-all","off") else "refs")' "$cfg" 2>/dev/null || echo refs)"
 fi
 prot=" main master develop dev $def "
 prot="${prot//  / }"
@@ -1554,19 +1557,39 @@ if [ "$adopted" = 1 ]; then
         exit 1
       fi ;;
     pre-push)
-      if [ "$is_main" = 1 ]; then
-        echo "[dia-wt] 主 checkout 禁止直接 push；请走 worktree 分支 + MR" >&2
-        exit 1
-      fi
-      # 先把 stdin 全读进来：既要逐条判 ref / 扫敏感内容，也要原样喂给仓库自己的钩子
+      # 先把 stdin 全读进来再判定（#316）：只有看到目标 ref 才能区分
+      #   「删远端已合并分支 / 推 feature 分支 / 推 tag」——按 cwd 一刀切会把合法的清理动作也拦掉，
+      #   用户只能 `--no-verify` 或改走 API，反而把护栏训练成"遇到就绕"。
+      # 策略见 guard.mainCheckoutPush（在 config.json）：
+      #   refs（默认）：主 checkout 只拦 protected 分支与 tag；`--delete` 与 feature/release 分支放行
+      #   block-all   ：主 checkout 一律不推（0.8.x 行为，兼容开关）
+      #   off         ：不拦（敏感扫描仍然生效）
       push_lines=()
       while IFS= read -r line; do push_lines+=("$line"); done
+      wt_zero=0000000000000000000000000000000000000000
       for line in "${push_lines[@]}"; do
         read -r _lr ls rr rs <<<"$line"
-        case "${rr:-}" in
+        [ -n "${rr:-}" ] || continue
+        wt_deleted=0
+        case "${ls:-}" in ''|"$wt_zero") wt_deleted=1 ;; esac
+        # ① protected 分支：任何 checkout 都不许直推（含删除）
+        case "$rr" in
           refs/heads/main|refs/heads/master|refs/heads/develop|refs/heads/dev)
-            echo "[dia-wt] 禁止直接 push ${rr#refs/heads/}；请走 MR" >&2; exit 1 ;;
+            echo "[dia-wt] 禁止直接 push ${rr#refs/heads/}（protected）；请走 MR" >&2; exit 1 ;;
         esac
+        # ② 主 checkout 上的 tag 推送：会触发发布链路，仍拦（工位在 worktree）
+        if [ "$is_main" = 1 ] && [ "$push_policy" != "off" ]; then
+          case "$rr" in
+            refs/tags/*)
+              echo "[dia-wt] 主 checkout 禁止直接 push tag（会触发发布链路）：$rr —— 请到 worktree 里推" >&2
+              exit 1 ;;
+          esac
+        fi
+        # ③ 主 checkout 的 block-all 兼容开关（0.8.x 行为：缺省时代码路径不变）
+        if [ "$is_main" = 1 ] && [ "$push_policy" = "block-all" ] && [ "$wt_deleted" = 0 ]; then
+          echo "[dia-wt] 主 checkout 禁止直接 push（guard.mainCheckoutPush=block-all）；请走 worktree 分支 + MR" >&2
+          exit 1
+        fi
         [ -n "${ls:-}" ] || continue
         wt_guard_scan "$ls" "${rs:-}" || exit 1
       done ;;

@@ -269,6 +269,48 @@ git -C "$W2" push -q upstream feat/y2 >"$TD/push3.out" 2>"$TD/push3.err"; rc=$?
 if [ "$rc" = 0 ]; then ok "增量 ff 推送不重扫分支已推送历史（P1-1）"; else bad "增量 ff 推送重扫了已推送历史（词表事后加词即推不上去）"; sed -n '1,4p' "$TD/push3.err" | sed 's/^/     | /'; fi
 rm -f "$WL"
 
+# ── #316：主 checkout 的推送按「目标 ref」判定，不再一律拦 ──────────────────────
+# 判据：删远端已合并分支 / 推 feature 分支 → 放行；protected 分支 / tag → 仍拦；
+#       guard.mainCheckoutPush=block-all 恢复 0.8.x 行为，off 只关推送闸（敏感扫描仍在）。
+git -C "$R" checkout -q -b feat/mainpush
+echo mp > "$R/mainpush.txt"; git -C "$R" add mainpush.txt; git -C "$R" commit -qm mainpush --no-verify >/dev/null 2>&1
+: > "$TD/p316.err"
+git -C "$R" push -q origin feat/mainpush >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
+if [ "$rc" = 0 ]; then ok "主 checkout 推 feature 分支放行（#316）"; else bad "主 checkout 推 feature 分支被拦（$rc）"; head -3 "$TD/p316.err" | sed 's/^/     | /'; fi
+: > "$TD/p316.err"
+git -C "$R" push -q origin --delete feat/mainpush >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
+if [ "$rc" = 0 ]; then ok "主 checkout 删远端分支放行（#316）"; else bad "主 checkout 删远端分支被拦"; head -3 "$TD/p316.err" | sed 's/^/     | /'; fi
+git -C "$R" tag t316 2>/dev/null
+: > "$TD/p316.err"
+git -C "$R" push -q origin t316 >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
+if [ "$rc" -ne 0 ] && grep -q '禁止直接 push tag' "$TD/p316.err"; then ok "主 checkout 推 tag 仍拦（#316）"; else bad "主 checkout 推 tag 未拦"; fi
+: > "$TD/p316.err"
+git -C "$R" push -q origin feat/mainpush:refs/heads/main >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'protected' "$TD/p316.err"; then ok "主 checkout 推 protected 分支仍拦（#316）"; else bad "protected 分支未拦（$rc）"; fi
+python3 - "$R/.git/dia/config.json" block-all <<'PYPOL'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d.setdefault("guard",{})["mainCheckoutPush"]=sys.argv[2]
+json.dump(d,open(p,"w"),ensure_ascii=False,indent=1)
+PYPOL
+: > "$TD/p316.err"
+git -C "$R" push -q origin feat/mainpush >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'block-all' "$TD/p316.err"; then ok "config=block-all 恢复 0.8.x 行为（#316 兼容开关）"; else bad "block-all 开关未生效（$rc）"; fi
+python3 - "$R/.git/dia/config.json" off <<'PYPOL'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d.setdefault("guard",{})["mainCheckoutPush"]=sys.argv[2]
+json.dump(d,open(p,"w"),ensure_ascii=False,indent=1)
+PYPOL
+git -C "$R" checkout -q -b feat/mainpush2
+: > "$TD/p316.err"
+git -C "$R" push -q origin feat/mainpush2 >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
+if [ "$rc" = 0 ]; then ok "config=off 关闭推送闸（敏感扫描仍在）"; else bad "config=off 仍拦推送"; head -3 "$TD/p316.err" | sed 's/^/     | /'; fi
+python3 - "$R/.git/dia/config.json" refs <<'PYPOL'
+import json,sys
+p=sys.argv[1]; d=json.load(open(p)); d.setdefault("guard",{})["mainCheckoutPush"]=sys.argv[2]
+json.dump(d,open(p,"w"),ensure_ascii=False,indent=1)
+PYPOL
+git -C "$R" checkout -q main 2>/dev/null || true
+
 # adopt --all
 AR="$TD/allroot"; mkdir -p "$AR/a" "$AR/b"
 for r in a b; do mk_repo "$AR/$r"; done

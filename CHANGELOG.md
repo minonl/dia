@@ -4,6 +4,15 @@
 
 ## Unreleased
 
+### feat(wt): 主 checkout 的 push 按目标 ref 判定（#316）
+
+- 钩子改为**先读 stdin 再看目标 ref**：`pre-push` 原来在 `is_main` 时无条件 `exit 1`，
+  连"删远端已合并分支"都拦（实测 14 天 251 次真实 push 里，主 checkout 仅 13 次：11 次 `--delete` + 2 次 release 分支）
+- 新默认 `guard.mainCheckoutPush=refs`：只拦 protected 分支（`main/master/develop/dev`）与 tag；
+  `--delete` 与 feature/release 分支放行；`block-all` 保留 0.8.x 行为，`off` 只关推送闸（敏感扫描仍在）
+- 钩子体 → `guard-version: 4`（升级后 `dia wt adopt <repo> --apply` 刷新）
+- 回归：`adopt.test.sh` 覆盖 feature 放行 / `--delete` 放行 / tag 拦 / protected 拦 / `block-all` / `off`
+
 ### fix(wt): pre-push 敏感扫描按「更近基线」取范围（#282）
 
 - **rebase 后 force-push 不再把 main 已有历史当新增扫**：原实现以 remote sha 为基线（`$wt_rs..$wt_ls`），

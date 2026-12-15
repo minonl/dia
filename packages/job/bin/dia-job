@@ -265,24 +265,26 @@ _sched_state() {  # <name> <label> → running|scheduled|not-running|absent
   [ -n "$backend" ] || { if [ "$PLATFORM" = macos ]; then backend=launchd; else backend=cron; fi; }
   case "$backend" in
     systemd)
+      local _u; _u="$(_unit_of "$name" "$label" systemd)"
       if [ -n "$SYSTEMCTL_BIN" ] && ! _launchd_off; then
-        act="$("$SYSTEMCTL_BIN" --user is-active "${label}.service" 2>/dev/null || true)"
+        act="$("$SYSTEMCTL_BIN" --user is-active "$_u" 2>/dev/null || true)"
         [ "$act" = active ] && { echo running; return 0; }
-        if "$SYSTEMCTL_BIN" --user is-enabled "${label}.service" >/dev/null 2>&1; then
+        if "$SYSTEMCTL_BIN" --user is-enabled "$_u" >/dev/null 2>&1; then
           echo not-running; return 0
         fi
       fi
-      [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/${label}.service" ] && { echo not-running; return 0; }
+      [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/${_u}" ] && { echo not-running; return 0; }
       echo absent ;;
     systemd-timer)
+      local _ut; _ut="$(_unit_of "$name" "$label" systemd-timer)"
       if [ -n "$SYSTEMCTL_BIN" ] && ! _launchd_off; then
-        act="$("$SYSTEMCTL_BIN" --user is-active "${label}.timer" 2>/dev/null || true)"
+        act="$("$SYSTEMCTL_BIN" --user is-active "$_ut" 2>/dev/null || true)"
         [ "$act" = active ] && { echo scheduled; return 0; }
-        if "$SYSTEMCTL_BIN" --user is-enabled "${label}.timer" >/dev/null 2>&1; then
+        if "$SYSTEMCTL_BIN" --user is-enabled "$_ut" >/dev/null 2>&1; then
           echo not-running; return 0
         fi
       fi
-      [ -f "$(_unit_dir)/${label}.timer" ] && { echo not-running; return 0; }
+      [ -f "$(_unit_dir)/$_ut" ] && { echo not-running; return 0; }
       echo absent ;;
     cron)
       if [ "$DIA_JOB_NO_LAUNCHD" != 1 ] && cron_present "$name"; then echo scheduled; else echo absent; fi ;;
@@ -348,11 +350,15 @@ cmd_status() {
       else st="absent"; fi
     elif [ "$backend" = systemd ]; then
       # systemd --user：状态与 MainPID（≈ launchctl print 的 state/pid）
-      local s; s="$(systemd_state "$name")"
+      local s _u2; s="$(systemd_state "$name" "$label")"
+      _u2="$(_unit_of "$name" "$label" systemd)"
       st="${s%% *}"; case "$s" in *PID=*) pid="${s##*PID=}" ;; esac
+      # 三态与 list 对齐：unit 不存在 → absent（否则 inactive 无法区分「没装」与「装了没跑」）
+      if [ -z "$st" ] || { [ "$st" = unknown ] && [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/${_u2}" ]; }; then st=absent; fi
+      if [ "$st" = inactive ] && [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/${_u2}" ]; then st=absent; fi
     elif [ "$backend" = systemd-timer ]; then
       # timer 没有「进程态」：看 timer 单元是否在位（是否禁用由 _sched_state 在 list 里体现）
-      if timer_present "$name"; then st="scheduled"; else st="absent"; fi
+      if timer_present "$name" "$label"; then st="scheduled"; else st="absent"; fi
     elif [ "${backend:-cron}" = cron ]; then
       # cron：**没有进程状态**（一次性进程），只能看条目是否在 + state.jsonl 的上次结论
       if cron_present "$name"; then st="scheduled"; else st="absent"; fi
@@ -366,6 +372,7 @@ cmd_status() {
     fi
     [ -f "$log" ] && printf '      日志: %s（%s · %s）\n' "${log##*tasks/}" "$(wc -c < "$log" | tr -d ' ')B" "$(_mtime_human "$log")"
   done <<< "$entries"
+  return 0
 }
 
 cmd_logs() {  # logs <name> [-n N]：看某个任务最近在干什么（最直观）
@@ -448,11 +455,14 @@ cmd_doctor() {
           _n=$((_n+1))
           local _be; _be="$(json field "$REG" "$short" backend 2>/dev/null || true)"
           case "${_be:-cron}" in
-            systemd) "$SYSTEMCTL_BIN" --user is-enabled "$(label_for "$short").service" >/dev/null 2>&1 \
-                       && echo "  ✓ ${short}（systemd 已启用）" || { echo "  ✗ ${short}（systemd unit 未启用）"; bad=$((bad+1)); } ;;
-            systemd-timer) "$SYSTEMCTL_BIN" --user is-enabled "$(label_for "$short").timer" >/dev/null 2>&1 \
-                       && echo "  ✓ ${short}（systemd timer 已启用）" || { echo "  ✗ ${short}（systemd timer 未启用）"; bad=$((bad+1)); } ;;
-            *) cron_present "$short" && echo "  ✓ ${short}（crontab 有条目）" || { echo "  ✗ ${short}（crontab 缺条目）"; bad=$((bad+1)); } ;;
+            systemd|systemd-timer)
+              local _u; _u="$(_unit_of "$short" "$_label" "$_be")"
+              if "$SYSTEMCTL_BIN" --user is-enabled "$_u" >/dev/null 2>&1; then echo "  ✓ ${short}（${_u} 已启用）"
+              elif [ "${_adopted:-}" = 1 ] || [ "${_adopted:-}" = true ]; then echo "  · ${short}（adopted：${_u} 未启用，由对方项目维护）"; warn=$((warn+1))
+              else echo "  ✗ ${short}（${_u} 未启用）"; bad=$((bad+1)); fi ;;
+            *) if cron_present "$short"; then echo "  ✓ ${short}（crontab 有条目）"
+               elif [ "${_adopted:-}" = 1 ] || [ "${_adopted:-}" = true ]; then echo "  · ${short}（adopted：crontab 无条目，由对方项目维护）"; warn=$((warn+1))
+               else echo "  ✗ ${short}（crontab 缺条目）"; bad=$((bad+1)); fi ;;
           esac
         done < <(json selfcheck-rows "$REG" "$DIA_JOB_LABEL_PREFIX")
         [ "$_n" -gt 0 ] || echo "  · registry 为空"
@@ -1155,11 +1165,15 @@ systemd_timer_remove() {  # systemd_timer_remove <name>
   [ -n "$SYSTEMCTL_BIN" ] && "$SYSTEMCTL_BIN" --user daemon-reload >/dev/null 2>&1 || true
 }
 
-timer_present() { [ -f "$(timer_unit_path "$1")" ]; }
+timer_present() {  # timer_present <name> [label]
+  local nm="$1" lb="${2:-}" u
+  u="$(_unit_of "$nm" "$lb" systemd-timer)"
+  [ -f "$(_unit_dir)/$u" ]
+}
 
-systemd_state() {  # systemd_state <name> → "active|inactive|failed|unknown[ PID=n]"
-  local name="$1" unit act pid
-  unit="$(label_for "$name").service"
+systemd_state() {  # systemd_state <name> [label] → "active|inactive|failed|unknown[ PID=n]"
+  local name="$1" label="${2:-}" unit act pid
+  unit="$(_unit_of "$name" "$label")"
   if [ -n "$SYSTEMCTL_BIN" ] && _have_systemd; then
     act="$("$SYSTEMCTL_BIN" --user is-active "$unit" 2>/dev/null || true)"
     pid="$("$SYSTEMCTL_BIN" --user show -p MainPID --value "$unit" 2>/dev/null || true)"
@@ -1421,8 +1435,19 @@ cmd_uninstall() {
   local name="${1:-}"
   case "$name" in -*) echo "用法：yan-task uninstall <name>（名字不能以 - 开头）" >&2; return 2 ;; esac
   [ -n "$name" ] || { echo "用法：yan-task uninstall <name>" >&2; return 2; }
-  local backend=""
-  [ -f "$REG" ] && backend="$(json field "$REG" "$name" backend 2>/dev/null || true)"
+  local backend="" _adopted=""
+  if [ -f "$REG" ]; then
+    backend="$(json field "$REG" "$name" backend 2>/dev/null || true)"
+    _adopted="$(json field "$REG" "$name" adopted 2>/dev/null || true)"
+  fi
+  # adopted：载体（unit/plist/crontab）由对方项目自管 —— 只删登记。
+  # 旧实现靠「推导 label ≠ 真实 unit」的巧合才没删错；前缀与包名重合时会把别人的 unit 删掉。
+  if [ "$_adopted" = true ]; then
+    while IFS= read -r _l; do [ -n "$_l" ] || continue; [ -f "$_l" ] && rm -f "$_l"; done <<<"$(_adopted_artifacts "$name")"
+    reg_del "$name"
+    echo "REMOVED ${name}（adopted：调度载体由对方项目维护，未改动）"
+    return 0
+  fi
   if [ "$PLATFORM" = macos ] || [ "$backend" = launchd ]; then
     local f; f="$(plist_path "$name")"
     # 归属校验（2026-11-09）：同名 label 的新旧根共用同一个 plist 路径 → 旧根 uninstall 会删掉新根刚装的 plist。
@@ -1465,33 +1490,156 @@ cmd_uninstall() {
 
 
 cmd_adopt() {
-  local label="${1:-}"; shift || true
-  case "$label" in -*) echo "用法：yan-task adopt <launchd-label> [--desc 说明]（label 不能以 - 开头）" >&2; return 2 ;; esac
-  local desc="" type="periodic" cmd=""
-  while [ $# -gt 0 ]; do case "$1" in --desc) desc="$2"; shift 2 ;; --type) type="$2"; shift 2 ;; --cmd) cmd="$2"; shift 2 ;; *) shift ;; esac; done
-  [ -n "$label" ] || { echo "用法：yan-task adopt <launchd-label> [--desc 说明] [--type periodic|service]" >&2; return 2; }
-  if [ "$PLATFORM" = macos ] && ! launchctl print "gui/$UID_NUM/$label" >/dev/null 2>&1; then
-    echo "  ⚠️ $label 当前未加载（仍登记，便于 status/bootstrap 可见）"
+  # 选项**先**解析：否则 `adopt --unit x` 会被位置参数的 leading-dash 守卫拦掉（红队 medium#8）
+  local desc="" type="" cmd="" unit_opt="" label_opt="" takeover=0
+  local -a pos=()
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --desc)     [ $# -ge 2 ] || { echo "缺 --desc 的值" >&2; return 2; }; desc="$2"; shift 2 ;;
+      --type)     [ $# -ge 2 ] || { echo "缺 --type 的值" >&2; return 2; }; type="$2"; shift 2 ;;
+      --cmd)      [ $# -ge 2 ] || { echo "缺 --cmd 的值" >&2; return 2; }; cmd="$2"; shift 2 ;;
+      --unit)     [ $# -ge 2 ] || { echo "缺 --unit 的值" >&2; return 2; }; unit_opt="$2"; shift 2 ;;
+      --label)    [ $# -ge 2 ] || { echo "缺 --label 的值" >&2; return 2; }; label_opt="$2"; shift 2 ;;
+      --takeover) takeover=1; shift ;;
+      -*)         echo "未知选项：$1（支持 --unit/--label/--desc/--type/--cmd/--takeover）" >&2; return 2 ;;
+      *)          pos+=("$1"); shift ;;
+    esac
+  done
+  local arg="${pos[0]:-}"
+  local target="${unit_opt:-$arg}"
+  [ -n "$target" ] || {
+    echo "用法：dia job adopt <label|unit> [--unit <unit>] [--label <label>] [--desc 说明] [--type periodic|service] [--cmd '<shell>'] [--takeover]" >&2
+    return 2; }
+
+  # #273：登记「包自管的任意 systemd unit」。旧实现把参数当 name 拼 `local.dia-job-<name>.service`，
+  #   传 `x.service` 时还把后缀当 name 剥掉、注册出名为 `service` 的脏键。
+  # 后缀白名单覆盖 package 自管的常见 unit 类型（service/timer/socket/path/mount/…，红队 high#4）。
+  local sysd_suffix='service|timer|socket|path|mount|target|slice|scope|device|swap|automount'
+  local name="" unit=""
+  if printf '%s' "$target" | grep -Eq "\\.(${sysd_suffix})\$"; then
+    unit="$target"; name="${target%.*}"
+  else
+    case "$target" in
+      *.*) name="${target##*.}" ;;   # launchd label 旧语义：取最后一段作 registry 键
+      *)   name="$target" ;;
+    esac
   fi
-  local short="${label##*.}" backend="launchd"
+  case "$name" in
+    ''|.) echo "✗ 解析不出任务名：'$target'" >&2; return 2 ;;
+    -*)   echo "✗ 非法任务名（不能以 - 开头）：'$name'" >&2; return 2 ;;   # 否则会造出无法 uninstall 的条目
+    */*)  echo "✗ 非法任务名（不能含 /）：'$name'" >&2; return 2 ;;        # 否则 uninstall 会拼出越界路径
+  esac
+
+  # backend / type
+  local backend="launchd" want_type="${type:-}"
   case "$PLATFORM" in
     linux|wsl)
-      if [ "$type" = service ]; then backend=systemd
-      elif [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/${label}.timer" ]; then backend=systemd-timer
+      if [ -n "$unit" ]; then
+        case "$unit" in
+          *.timer) backend=systemd-timer ;;
+          *)       backend=systemd ;;
+        esac
+        # 后缀与 --type 冲突 → 明确报错（否则 registry 出现 type=service + backend=systemd-timer 的自相矛盾）
+        case "$backend" in
+          systemd)       [ -z "$want_type" ] || [ "$want_type" = service ] || { echo "✗ $unit 是 service 类 unit，--type=$want_type 不成立" >&2; return 2; }; want_type=service ;;
+          systemd-timer) [ -z "$want_type" ] || [ "$want_type" = periodic ] || { echo "✗ $unit 是 timer，--type=$want_type 不成立" >&2; return 2; }; want_type=periodic ;;
+        esac
+      elif [ "$want_type" = service ]; then backend=systemd
+      elif [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/${target}.timer" ]; then backend=systemd-timer
       else backend=cron; fi ;;
   esac
-  if [ "$backend" = systemd ] && [ ! -f "$(unit_path "$short")" ]; then
-    echo "  ⚠️ 未找到 unit：$(unit_path "$short")（仍登记，便于 status/selfcheck 可见）"
-  elif [ "$backend" = systemd-timer ] && [ ! -f "$(timer_unit_path "$short")" ]; then
-    echo "  ⚠️ 未找到 timer：$(timer_unit_path "$short")（仍登记，便于 status/selfcheck 可见）"
-  elif [ "$backend" = cron ] && ! cron_present "$short"; then
-    echo "  ⚠️ crontab 里没有 $(_cron_marker "$short") 条目（仍登记；adopted 条目由对方维护）"
+  [ -n "$want_type" ] || want_type=periodic
+
+  # systemd 侧 name 需是合法 unit 名；launchd/cron 保留旧语义（label 可含空格/`@`/非 ASCII，避免回归）
+  if [ "$backend" = systemd ] || [ "$backend" = systemd-timer ]; then
+    case "$name" in
+      *[!A-Za-z0-9._:-]*) echo "✗ 非法 systemd 任务名：'$name'（只允许字母数字与 . _ : -）" >&2; return 2 ;;
+    esac
   fi
-  reg_set "$short" "$(json json type="$type" backend="$backend" label="$label" adopted=true desc="$desc" cmd="$cmd")"
-  echo "ADOPTED ${short}（label=${label}，backend=${backend}）"
+
+  # registry 的 label 口径：systemd 侧不带后缀（_sched_state 拼 `${label}.service`），launchd 侧用完整 label
+  local label=""
+  case "$backend" in
+    systemd|systemd-timer)
+      label="$name"
+      if [ -n "$label_opt" ] && [ "$label_opt" != "$name" ]; then
+        echo "✗ systemd 下 label 由 unit 名决定（${name}），不支持 --label=${label_opt}" >&2; return 2
+      fi ;;
+    *) label="${label_opt:-$target}" ;;
+  esac
+
+  case "$want_type" in periodic|service) ;; *) echo "✗ --type 只支持 periodic|service（收到：$want_type）" >&2; return 2 ;; esac
+
+  # 已存在同名条目：默认拒绝（adopt 会覆盖 backend/type/cmd，原载体可能变孤儿）。
+  # ⚠️ 判「条目存在」不能只看 backend 字段 —— 存量条目可以没有它（后端字段是后加的）。
+  if [ -f "$REG" ]; then
+    local _ex _ex_backend _ex_adopted
+    _ex="$(json get "$REG" "$name" 2>/dev/null || true)"
+    if [ -n "$_ex" ] && [ "$_ex" != "{}" ] && [ "$_ex" != "null" ]; then
+      _ex_backend="$(json field "$REG" "$name" backend 2>/dev/null || true)"
+      _ex_adopted="$(json field "$REG" "$name" adopted 2>/dev/null || true)"
+      if [ "$takeover" != 1 ] && { [ "$_ex_adopted" != true ] || [ "${_ex_backend:-}" != "$backend" ]; }; then
+        echo "✗ 已存在同名条目 ${name}（backend=${_ex_backend:-未知}，adopted=${_ex_adopted:-false}）。" >&2
+        echo "  adopt 会覆盖其 backend/type/cmd，原调度载体可能变成孤儿（crontab 条目 / 别人的 unit）。" >&2
+        echo "  → 先 dia job uninstall ${name}；确要接管请加 --takeover" >&2
+        return 2
+      fi
+      # --takeover 且旧载体属于本根：先按旧 backend 卸干净，避免留下「隐形仍在跑」的任务（P1-B）
+      if [ "$takeover" = 1 ] && [ -n "$_ex_backend" ] && [ "$_ex_backend" != "$backend" ]; then
+        case "$_ex_backend" in
+          cron)          cron_remove "$name" ;;
+          systemd)       systemd_remove "$name" ;;
+          systemd-timer) systemd_timer_remove "$name" ;;
+        esac
+        echo "  · 已按旧 backend（${_ex_backend}）卸载原调度载体"
+      fi
+    fi
+  fi
+
+  # 载体探测：systemd 用真实 unit 全名（含 --unit 指定的任意 unit），不再拼 local.dia-job-<name>
+  local unit_file=""
+  case "$backend" in
+    systemd)       unit_file="$(_unit_dir)/${unit:-${label}.service}" ;;
+    systemd-timer) unit_file="$(_unit_dir)/${unit:-${label}.timer}" ;;
+  esac
+
+  if [ "$PLATFORM" = macos ] && [ "$backend" = launchd ] && ! launchctl print "gui/$UID_NUM/$label" >/dev/null 2>&1; then
+    echo "  ⚠️ ${label} 当前未加载（仍登记，便于 status/bootstrap 可见）"
+  fi
+  if [ "$backend" = systemd ] && [ ! -f "$unit_file" ]; then
+    echo "  ⚠️ 未找到 unit：${unit_file}（仍登记，便于 status/selfcheck 可见）"
+  elif [ "$backend" = systemd-timer ] && [ ! -f "$unit_file" ]; then
+    echo "  ⚠️ 未找到 timer：${unit_file}（仍登记，便于 status/selfcheck 可见）"
+  elif [ "$backend" = cron ] && ! cron_present "$name"; then
+    echo "  ⚠️ crontab 里没有 $(_cron_marker "$name") 条目（仍登记；adopted 条目由对方维护）"
+  fi
+  local _rec
+  if [ -n "$unit" ]; then
+    _rec="$(json json type="$want_type" backend="$backend" label="$label" adopted=true desc="$desc" cmd="$cmd" unit="$unit")"
+  else
+    _rec="$(json json type="$want_type" backend="$backend" label="$label" adopted=true desc="$desc" cmd="$cmd")"
+  fi
+  reg_set "$name" "$_rec"
+  echo "ADOPTED ${name}（label=${label}，backend=${backend}）"
 }
 
 
+# adopted 条目在本根下可能留下的产物（仅 wrapper/state/log；unit/plist/crontab 归对方）
+# 真实 unit 名（#273）：registry 里存 `unit`（adopt 任意 systemd unit 时），缺省按后端回退。
+# 为什么要持久化：socket/path/mount 等后缀不是 `.service`，光靠 `${label}.service` 永远探测不到。
+_unit_of() {  # <name> [<label>] [<backend>] [<unit>]
+  local n="$1" l="${2:-}" be="${3:-}" u="${4:-}"
+  if [ -z "$u" ] && [ -f "$REG" ]; then u="$(json field "$REG" "$n" unit 2>/dev/null || true)"; fi
+  if [ -n "$u" ]; then printf '%s' "$u"; return 0; fi
+  [ -n "$l" ] || l="$(label_for "$n")"
+  [ -n "$be" ] || be="$(json field "$REG" "$n" backend 2>/dev/null || true)"
+  case "$be" in systemd-timer) printf '%s.timer' "$l" ;; *) printf '%s.service' "$l" ;; esac
+}
+
+_adopted_artifacts() {
+  local n="$1"
+  printf '%s\n%s\n%s\n' "$YAN_DATA_ROOT/tasks/$n.sh" "$YAN_DATA_ROOT/tasks/$n.state.jsonl" "$YAN_DATA_ROOT/tasks/$n.log"
+}
 
 # ── 载体在位判定（gc 与 list 共用；**只读**）──────────────────────────────
 # 「载体」= 真正让任务跑起来的调度物：launchd plist/已加载条目、crontab 标记、systemd unit。
@@ -1501,7 +1649,7 @@ _sched_carrier_present() {  # <name> <label> <backend> → 0=载体在位
   local name="$1" label="$2" backend="$3" f _old
   case "$backend" in
     systemd)
-      f="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/${label}.service"
+      f="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/$(_unit_of "$name" "$label" systemd)"
       [ -f "$f" ] && return 0
       if [ -n "$SYSTEMCTL_BIN" ] && ! _launchd_off; then
         "$SYSTEMCTL_BIN" --user is-enabled "${label}.service" >/dev/null 2>&1 && return 0
@@ -1910,7 +2058,7 @@ dia job —— 后台/定时任务适配器（macOS launchd / Linux cron|systemd
   dia job install <name> --cmd '<shell>' [--interval 300 | --calendar HH:MM [--weekdays 1-5]]
                           [--desc 说明] [--type periodic|service] [--allow-unstable] [--takeover] [--label L]
   dia job uninstall <name>
-  dia job adopt <launchd-label> [--desc 说明] [--type periodic|service] [--cmd '<shell>']
+  dia job adopt <label|unit> [--unit U] [--label L] [--desc 说明] [--type periodic|service] [--cmd '<shell>'] [--takeover]
   dia job bootstrap [--dry-run]
   dia job registry [gc [--dry-run|--apply] [--json]]
   dia job gc [--days N] [--dry-run]

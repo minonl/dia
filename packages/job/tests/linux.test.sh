@@ -79,6 +79,91 @@ grep -q 'export DIA_JOB_ROOT' "$WRAPPER" && ok "wrapper 导出 DIA_JOB_ROOT" || 
 run install hello --cmd 'echo hi' --interval 300 --allow-unstable >/dev/null 2>&1
 [ "$(grep -cF '# dia-job:hello' "$CRON_TABLE")" = 1 ] && ok "重复 install 幂等（单条）" || bad "重复 install 产生了多条"
 
+echo "── adopt：登记包自管的任意 unit（#273）──"
+# 旧实现把参数当 name 拼 `local.dia-job-<name>.service`，且传 `x.service` 时把后缀当 name 剥掉
+# → 注册出名为 `service` 的脏键、list 显示 absent/not-running（实际 unit 在跑）。
+SVC_DIR="$HOME_DIR/.config/systemd/user"; mkdir -p "$SVC_DIR"
+: > "$SVC_DIR/dws-hub.service"
+out="$(run adopt dws-hub.service --type service 2>&1)"; rc=$?
+[ "$rc" = 0 ] && ok "adopt 完整 unit 名（dws-hub.service）rc=0" || bad "adopt 完整 unit 名 rc=$rc：$out"
+[ "$(reg_field dws-hub backend)" = systemd ] && ok "registry 键 = dws-hub（去后缀）" || bad "registry 键不是 dws-hub"
+[ -z "$(reg_field service backend)" ] && ok "不再注册 'service' 脏键" || bad "仍注册了 'service' 脏键"
+[ "$(reg_field dws-hub label)" = "dws-hub" ] && ok "registry label 不带后缀（_sched_state 拼 .service）" || bad "registry label=$(reg_field dws-hub label)"
+out="$(run list 2>&1)"; printf '%s' "$out" | grep -q 'dws-hub' && ok "list 显示 dws-hub" || bad "list 缺 dws-hub：$out"
+printf '%s' "$out" | grep -q 'not-running' || printf '%s' "$out" | grep -q 'running' \
+  && ok "list 调度态按真 unit 探测（非 absent）" || bad "list 调度态异常：$out"
+: > "$SVC_DIR/other.service"
+run adopt other --unit other.service --type service >/dev/null 2>&1
+[ "$(reg_field other backend)" = systemd ] && ok "adopt --unit 显式形式可用" || bad "adopt --unit 形式失败"
+run adopt "" >/dev/null 2>&1; rc=$?
+[ "$rc" = 2 ] && ok "空参数 fail-fast（rc=2）" || bad "空参数未拒绝（rc=$rc）"
+
+# 选项单独使用（红队 medium#8：位置参数校验不得先吃掉 --unit）
+: > "$SVC_DIR/opt.service"
+run adopt --unit opt.service >/dev/null 2>&1
+[ "$(reg_field opt backend)" = systemd ] && ok "adopt --unit 单独使用可用" || bad "adopt --unit 单独使用失败"
+# 缺值不得死循环（红队 high#3：shift 2 缺值 → while 永真）—— 用 timeout 兜住，回归时变红而不是挂死
+timeout 5 env HOME="$HOME_DIR" XDG_CONFIG_HOME="$HOME_DIR/.config" DIA_JOB_ROOT="$ROOT_DIR" \
+  DIA_JOB_CRONTAB_BIN="$FAKE/crontab" DIA_JOB_SYSTEMCTL_BIN="$FAKE/systemctl" PATH="$FAKE:$PATH" \
+  "$JOB" adopt x --unit >/dev/null 2>&1; rc=$?
+[ "$rc" = 124 ] && rc=124
+[ "$rc" = 2 ] && ok "选项缺值 fail-fast（rc=2，不死循环）" || bad "选项缺值未拒绝（rc=$rc，可能死循环）"
+
+# socket 等其它 unit 后缀也按「完整 unit」处理（红队 high#4）
+: > "$SVC_DIR/pkg.socket"
+run adopt pkg.socket >/dev/null 2>&1
+[ "$(reg_field pkg backend)" = systemd ] && ok "adopt pkg.socket → name=pkg（不再产生 socket 脏键）" || bad "socket 后缀仍产生脏键"
+[ -z "$(reg_field socket backend)" ] && ok "无 'socket' 脏键" || bad "出现 socket 脏键"
+# P1-A：socket 后缀也必须是「真探测」——造一个 active 的 socket unit，list 不得是 absent
+: > "$SVC_STATE_DIR/pkg.socket"
+out="$(run list 2>&1)"
+printf '%s' "$out" | grep -E '· pkg +\[' | grep -qv 'absent' && ok "socket unit 按真 unit 探测（非 absent）" \
+  || bad "socket 仍显示 absent（unit 未持久化？）：$(printf '%s' "$out" | grep 'pkg' | tr '\n' ' ')"
+
+# timer 分支（红队 high#4 / medium#14）
+: > "$SVC_DIR/wait.timer"
+run adopt wait.timer >/dev/null 2>&1
+[ "$(reg_field wait backend)" = systemd-timer ] && ok "adopt wait.timer → backend=systemd-timer" || bad "timer backend 错"
+[ "$(reg_field wait type)" = periodic ] && ok "timer 的 type 自动回填 periodic" || bad "timer 的 type=$(reg_field wait type)"
+run adopt wait.timer --type service >/dev/null 2>&1; rc=$?
+[ "$rc" = 2 ] && ok "timer + --type service 冲突 fail-fast" || bad "后缀与 --type 冲突未拒绝（rc=$rc）"
+
+# status 按 registry label 探测（红队 high#1：原按 local.dia-job-<name> → 假 inactive）
+: > "$SVC_STATE_DIR/dws-hub.service"     # 假 systemctl：文件存在 = active
+out="$(run status 2>&1)"
+printf '%s' "$out" | grep -A1 'dws-hub' | grep -q '状态=active' && ok "status 按真实 unit 探测（active 非 absent）" || bad "status 未按真实 unit 探测：$(printf '%s' "$out" | grep -A1 dws-hub | tr '\n' ' ')"
+
+# doctor：adopted 且未启用 → 只警告不判失败（红队 high#2）
+rm -f "$SVC_STATE_DIR/dws-hub.service"
+out="$(run doctor 2>&1)"; rc=$?
+printf '%s' "$out" | grep -q '✗ dws-hub' && bad "doctor 把 adopted 判成失败" || ok "doctor 不把 adopted 判失败"
+[ "$rc" = 0 ] && ok "doctor rc=0（adopted 仅警告）" || bad "doctor rc=$rc"
+
+# adopt 覆盖 install 条目 → 默认拒绝，--takeover 才接管（红队 high#5）
+run install same --cmd 'echo same' --interval 600 --allow-unstable --desc 'takeover 用例' >/dev/null 2>&1
+run adopt same.service --type service >/dev/null 2>&1; rc=$?
+[ "$rc" = 2 ] && ok "adopt 覆盖非 adopted 条目被拒（防孤儿 crontab）" || bad "adopt 静默覆盖了 install 条目（rc=$rc）"
+run adopt same.service --type service --takeover >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && ok "adopt --takeover 可显式接管" || bad "--takeover 未生效（rc=$rc）"
+
+# P1-B：takeover 跨 backend 必须卸掉旧载体（否则留下「隐形仍在跑」的 cron 任务）
+run install tk --cmd 'echo tk' --interval 600 --allow-unstable --desc 'takeover 夹具' >/dev/null 2>&1
+grep -q '# dia-job:tk' "$CRON_TABLE" && ok "夹具：tk 已在 crontab" || bad "夹具：tk 未进 crontab"
+run adopt tk.service --type service --takeover >/dev/null 2>&1
+grep -q '# dia-job:tk' "$CRON_TABLE" && bad "takeover 后旧 crontab 条目仍在（隐形任务）" || ok "takeover 跨 backend 卸掉旧 crontab 条目"
+
+# P2-C：cron 型 adopted 且 crontab 无条目 → doctor 只警告（与 selfcheck 同口径）
+run adopt cronjob --label com.my.cron >/dev/null 2>&1
+out="$(run doctor 2>&1)"; rc=$?
+printf '%s' "$out" | grep -q '✗ cronjob' && bad "doctor 把 adopted cron 判失败" || ok "doctor 对 adopted cron 只警告"
+[ "$rc" = 0 ] && ok "doctor rc=0（adopted cron 不判失败）" || bad "doctor rc=$rc"
+
+# uninstall adopted：只删登记，不动对方 unit（红队 medium#6）
+: > "$SVC_DIR/foreign.service"
+run adopt foreign.service >/dev/null 2>&1
+run uninstall foreign >/dev/null 2>&1
+[ -f "$SVC_DIR/foreign.service" ] && ok "uninstall adopted 不删对方 unit" || bad "uninstall adopted 删了对方 unit"
+
 echo "── periodic：calendar + weekdays ──"
 run install daily --cmd 'echo d' --calendar 09:30 --weekdays 1-5 --allow-unstable --desc "日历任务" >/dev/null 2>&1
 grep -F '# dia-job:daily' "$CRON_TABLE" | grep -q '^30 9 \* \* 1,2,3,4,5' && ok "calendar+weekdays → 30 9 * * 1,2,3,4,5" \

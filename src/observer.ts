@@ -281,15 +281,17 @@ export function carrierPresent(reg: any, name: string): boolean {
   if (process.env.DIA_JOB_NO_LAUNCHD === "1") return true;
   const backend = String(reg.backend || (process.platform === "darwin" ? "launchd" : "cron"));
   const label = String(reg.label || `local.dia-job-${name}`);
+  // #273：adopt 任意 systemd unit 时 registry 会记 `unit`（socket/path/mount 等后缀无法靠 label 拼出来）
+  const unit = String(reg.unit || "");
   if (backend === "launchd") {
     return existsSync(join(homedir(), "Library", "LaunchAgents", `${label}.plist`));
   }
   if (backend === "systemd") {
-    return existsSync(join(paths.xdgConfig(), "systemd", "user", `${label}.service`));
+    return existsSync(join(paths.xdgConfig(), "systemd", "user", unit || `${label}.service`));
   }
   // periodic 的 systemd timer 后端（2026-11-16；无 cron 的发行版）
   if (backend === "systemd-timer") {
-    return existsSync(join(paths.xdgConfig(), "systemd", "user", `${label}.timer`));
+    return existsSync(join(paths.xdgConfig(), "systemd", "user", unit || `${label}.timer`));
   }
   try {
     const bin = process.env.DIA_JOB_CRONTAB_BIN || "crontab";

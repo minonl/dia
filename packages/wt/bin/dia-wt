@@ -111,7 +111,8 @@ wt_usage_prune_merged() {
   ★ R25 定期闸口：扫出「已并入 main 的分支」。默认 dry-run（只列）；--apply 才删（本地用 -d，非 -D）。
   跳过当前分支 / 被 worktree 占用 / 保护名单（默认 main,master,develop,dev）。
   --remote：清理**远端**已并入分支（走 GitLab API，绕开主 checkout 的 push 闸；需 glab）。
-            默认先 `git fetch --prune origin`（--no-fetch 可跳过）。
+            默认先 `git fetch --prune origin`（`--no-fetch` 仅对 --remote 生效，可跳过 fetch；
+            此时候选基于本地跟踪引用，删除前会逐条核对远端 SHA，不一致则跳过）。
 EOF
 }
 wt_usage_form() {
@@ -615,7 +616,7 @@ cmd_prune_merged() {
     --base)    base="$2"; shift 2 ;;
     --protect) protect_csv="$2"; shift 2 ;;
     --quiet)   quiet=1; shift ;;
-    -*)        die "未知参数：$1（支持 --all / --apply / --base <ref> / --protect a,b / --quiet）" ;;
+    -*)        die "未知参数：$1（支持 --all / --apply / --base <ref> / --protect a,b / --quiet / --remote / --no-fetch）" ;;
     *)         repo="$1"; shift ;;
   esac; done
 
@@ -662,65 +663,95 @@ prune_remote_one() {
   local repo="$1" apply="$2" base="$3" protect_csv="$4" quiet="$5" all="$6" nofetch="$7"
   repo="$(cd "$repo" 2>/dev/null && pwd)" || { warn "跳过（非目录）：$repo"; return 0; }
 
-  if ! git -C "$repo" rev-parse --verify --quiet "$base" >/dev/null; then
-    if [ "$all" = 1 ]; then
-      [ "$quiet" = 1 ] || warn "跳过（无基线 ${base}，先 git fetch origin）：$repo"
-      return 0
-    fi
-    warn "基线不存在：${base}（先 git fetch origin）—— $repo"
-    return 1
-  fi
   local remote_name="${base%%/*}"
   [ "$remote_name" != "$base" ] || remote_name="origin"
 
-  if [ "$nofetch" != 1 ]; then
-    git -C "$repo" fetch --prune --quiet "$remote_name" 2>/dev/null       || { warn "fetch --prune ${remote_name} 失败（网络/凭据？）—— 结果可能含已删分支"; }
-  fi
-
-  local url proj
-  url="$(git -C "$repo" remote get-url "$remote_name" 2>/dev/null || true)"
-  proj="$(printf '%s' "$url" | sed -E 's#^[a-z]+://[^/]+/##; s#^[^@]+@[^:]+:##; s#\.git$##; s#/+$##')"
-  if [ -z "$proj" ]; then
-    warn "解析不出 GitLab 项目路径（remote ${remote_name} = '${url}'）—— 跳过：$repo"
+  # 远端模式必须用**远端跟踪基线**：本地 `main` 已合并 ≠ origin/main 已合并（会误删远端唯一副本）
+  case "$base" in
+    "$remote_name"/*) ;;
+    *) base="${remote_name}/${base}" ;;
+  esac
+  if ! git -C "$repo" rev-parse --verify --quiet "$base" >/dev/null; then
+    if [ "$all" = 1 ]; then
+      [ "$quiet" = 1 ] || warn "跳过（无基线 ${base}，先 git fetch ${remote_name}）：$repo"
+      return 0
+    fi
+    warn "基线不存在：${base}（先 git fetch ${remote_name}；远端模式只接受远端跟踪分支）—— $repo"
     return 1
   fi
 
-  # 候选：远端已并入 base 的分支，去掉 HEAD / 保护名单
-  # ⚠️ 不用关联数组（bash 3.2 = macOS 自带，无 `local -A`）：用「空格包围的子串匹配」
-  local prot_list=" ${protect_csv//,/ } ${base#*/} HEAD "
+  if [ "$nofetch" != 1 ]; then
+    git -C "$repo" fetch --prune --quiet "$remote_name" 2>/dev/null \
+      || warn "fetch --prune ${remote_name} 失败（网络/凭据？）—— 候选基于本地跟踪引用，删除前会逐条核对远端 SHA"
+  fi
+
+  local url proj
+  # 用 config 的**原始** URL：`remote get-url` 会应用 url.<base>.insteadOf 重写（测试/镜像场景会拿到本地路径）
+  url="$(git -C "$repo" config --get "remote.${remote_name}.url" 2>/dev/null || true)"
+  case "$url" in
+    git@*:*|ssh://*|https://*|http://*) ;;
+    *) warn "不支持的 remote URL（需要 GitLab 的 ssh/https）：${url} —— 跳过：$repo"; return 1 ;;
+  esac
+  proj="$(printf '%s' "$url" | sed -E 's#^[a-z]+://[^/]+/##; s#^[^@]+@[^:]+:##; s#\.git$##; s#/+$##')"
+  case "$proj" in
+    ''|~*|/*) warn "解析不出 GitLab 项目路径（'${url}' → '${proj}'）—— 跳过：$repo"; return 1 ;;
+  esac
+
+  # 保护名单：默认名单**永远生效**（`--protect ''` 不能把主分支保护清空），再并上用户清单、
+  # 基线短名、HEAD，以及「仍被本地 worktree 占用」的分支名（remote 模式此前完全没有这层保护）。
+  local prot_list=" main master develop dev ${protect_csv//,/ } ${base#*/} HEAD "
+  local _wt_b
+  while IFS= read -r _wt_b; do
+    [ -n "$_wt_b" ] && prot_list="$prot_list$_wt_b "
+  done < <(git -C "$repo" worktree list --porcelain 2>/dev/null | sed -n 's#^branch refs/heads/##p')
+
+  # 候选：只扫**基线所属 remote**（多 remote 不再串味）；for-each-ref 不会把 origin/HEAD 变成 `origin`
   local -a todo=()
+  local refs
+  refs="$(git -C "$repo" for-each-ref --merged="$base" --format='%(refname:lstrip=3)' "refs/remotes/${remote_name}/" 2>/dev/null)" \
+    || { warn "无法枚举 ${remote_name} 的分支（${base} 无效？）—— 跳过：$repo"; return 1; }
   while IFS= read -r b; do
     [ -n "$b" ] || continue
-    case "$b" in *' -> '*) continue ;; esac          # origin/HEAD -> origin/main
     case "$prot_list" in *" $b "*) continue ;; esac
     todo+=("$b")
-  done < <(git -C "$repo" branch -r --merged "$base" --format='%(refname:short)' 2>/dev/null            | sed "s#^${remote_name}/##")
+  done <<< "$refs"
 
   if [ "${#todo[@]}" -eq 0 ]; then
     [ "$quiet" = 1 ] || say "✅ 无已并入的远端残留分支（${remote_name}，基线 ${base}）"
     return 0
   fi
 
-  if ! command -v glab >/dev/null 2>&1 && [ "$apply" = 1 ]; then
-    warn "需要 glab 才能删远端分支（未安装）。列出后手动删：git -C '$repo' push --no-verify ${remote_name} --delete <branch>"
+  if [ "$apply" = 1 ] && ! command -v glab >/dev/null 2>&1; then
+    warn "需要 glab 才能删远端分支（未安装）。列出后手动删：git -C '${repo}' push --no-verify ${remote_name} --delete <branch>"
     return 1
   fi
 
   local enc_proj; enc_proj="$(printf '%s' "$proj" | sed 's#/#%2F#g')"
   [ "$quiet" = 1 ] || say "仓库：${repo}（${remote_name}，基线 ${base}）—— 已并入的远端分支 ${#todo[@]} 个："
-  local b rc=0 ev
+  local b rc=0 ev remote_sha local_sha
   for b in "${todo[@]}"; do
-    ev="$(git -C "$repo" log -1 --format='%h %ad %s' --date=short "$remote_name/$b" 2>/dev/null | cut -c1-72)"
+    ev="$(git -C "$repo" log -1 --format='%h %ad %s' --date=short "${remote_name}/${b}" 2>/dev/null | cut -c1-72)"
+    # 删除前核对远端真实 SHA：本地跟踪引用可能陈旧（--no-fetch / fetch 失败 / single-branch）
+    remote_sha="$(git -C "$repo" ls-remote --heads "$remote_name" "refs/heads/${b}" 2>/dev/null | awk '{print $1}' | head -1)"
+    local_sha="$(git -C "$repo" rev-parse --verify --quiet "refs/remotes/${remote_name}/${b}" 2>/dev/null)"
+    if [ -z "$remote_sha" ]; then
+      [ "$quiet" = 1 ] || warn "  · ${b}：远端已不存在（本地跟踪引用陈旧）—— 跳过"
+      continue
+    fi
+    if [ -n "$local_sha" ] && [ "$remote_sha" != "$local_sha" ]; then
+      # 远端有本地没见过的提交（可能是刚推的未合并工作）→ 绝不删
+      warn "  · ${b}：远端 ${remote_sha%${remote_sha#???????}} 与本地跟踪 ${local_sha%${local_sha#???????}} 不一致（本地陈旧）—— 跳过，先 git fetch ${remote_name}"
+      rc=1; continue
+    fi
     if [ "$quiet" = 1 ]; then
-      printf '%s
-' "$b"
+      [ "$all" = 1 ] && printf '%s\t%s\n' "$repo" "$b" || printf '%s\n' "$b"
     else
-      printf '  · %-46s %s
-' "$b" "$ev"
+      printf '  · %-46s %s\n' "$b" "$ev"
     fi
     [ "$apply" = 1 ] || continue
     local enc_b; enc_b="$(printf '%s' "$b" | sed 's#/#%2F#g')"
-    if glab api -X DELETE "projects/${enc_proj}/repository/branches/${enc_b}" >/dev/null 2>&1; then
+    # glab 的 host 取自**当前目录**的 git remote → 必须 cd 到目标仓，否则 --all 会把 DELETE 打到别家 host
+    if ( cd "$repo" && glab api -X DELETE "projects/${enc_proj}/repository/branches/${enc_b}" >/dev/null 2>&1 ); then
       [ "$quiet" = 1 ] || say "    ✅ 已删远端 ${b}"
     else
       warn "    ✗ 删除失败：${b}（权限/保护分支/已不存在？）"
@@ -753,22 +784,20 @@ prune_one() {
   fi
 
   # 受保护集合：名单 + 当前分支 + 所有 worktree checkout 的分支
-  local -A prot=()
-  local IFS=','
-  for b in $protect_csv; do [ -n "$b" ] && prot["$b"]=1; done
-  unset IFS
+  # ⚠️ 不用关联数组（bash 3.2 = macOS 自带没有 `local -A`）：用「空格包围」的名单做子串匹配
+  local prot_list=" ${protect_csv//,/ } "
   local cur; cur="$(git -C "$repo" branch --show-current 2>/dev/null)"
-  [ -n "$cur" ] && prot["$cur"]=1
+  [ -n "$cur" ] && prot_list="$prot_list$cur "
   while IFS= read -r wtpath; do
-    local wb; wb="$(git -C "$wtpath" branch --show-current 2>/dev/null)"
-    [ -n "$wb" ] && prot["$wb"]=1
+    local wb; wb="$(git -C "$repo" -C "$wtpath" branch --show-current 2>/dev/null || git -C "$wtpath" branch --show-current 2>/dev/null)"
+    [ -n "$wb" ] && prot_list="$prot_list$wb "
   done < <(git -C "$repo" worktree list --porcelain | sed -n 's/^worktree //p')
 
   # 候选：已并入 base 的本地分支，去掉受保护项
   local -a todo=()
   while IFS= read -r b; do
     [ -n "$b" ] || continue
-    [ -n "${prot[$b]:-}" ] && continue
+    case "$prot_list" in *" $b "*) continue ;; esac
     todo+=("$b")
   done < <(git -C "$repo" branch --merged "$base" --format='%(refname:short)')
 

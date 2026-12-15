@@ -98,6 +98,53 @@ run adopt other --unit other.service --type service >/dev/null 2>&1
 run adopt "" >/dev/null 2>&1; rc=$?
 [ "$rc" = 2 ] && ok "空参数 fail-fast（rc=2）" || bad "空参数未拒绝（rc=$rc）"
 
+# 选项单独使用（红队 medium#8：位置参数校验不得先吃掉 --unit）
+: > "$SVC_DIR/opt.service"
+run adopt --unit opt.service >/dev/null 2>&1
+[ "$(reg_field opt backend)" = systemd ] && ok "adopt --unit 单独使用可用" || bad "adopt --unit 单独使用失败"
+# 缺值不得死循环（红队 high#3：shift 2 缺值 → while 永真）
+timeout 5 bash -c "$(declare -f run >/dev/null; true)" 2>/dev/null || true
+( run adopt x --unit >/dev/null 2>&1 ); rc=$?
+[ "$rc" = 2 ] && ok "选项缺值 fail-fast（rc=2，不死循环）" || bad "选项缺值未拒绝（rc=$rc，可能死循环）"
+
+# socket 等其它 unit 后缀也按「完整 unit」处理（红队 high#4）
+: > "$SVC_DIR/pkg.socket"
+run adopt pkg.socket >/dev/null 2>&1
+[ "$(reg_field pkg backend)" = systemd ] && ok "adopt pkg.socket → name=pkg（不再产生 socket 脏键）" || bad "socket 后缀仍产生脏键"
+[ -z "$(reg_field socket backend)" ] && ok "无 'socket' 脏键" || bad "出现 socket 脏键"
+
+# timer 分支（红队 high#4 / medium#14）
+: > "$SVC_DIR/wait.timer"
+run adopt wait.timer >/dev/null 2>&1
+[ "$(reg_field wait backend)" = systemd-timer ] && ok "adopt wait.timer → backend=systemd-timer" || bad "timer backend 错"
+[ "$(reg_field wait type)" = periodic ] && ok "timer 的 type 自动回填 periodic" || bad "timer 的 type=$(reg_field wait type)"
+run adopt wait.timer --type service >/dev/null 2>&1; rc=$?
+[ "$rc" = 2 ] && ok "timer + --type service 冲突 fail-fast" || bad "后缀与 --type 冲突未拒绝（rc=$rc）"
+
+# status 按 registry label 探测（红队 high#1：原按 local.dia-job-<name> → 假 inactive）
+: > "$SVC_STATE_DIR/dws-hub.service"     # 假 systemctl：文件存在 = active
+out="$(run status 2>&1)"
+printf '%s' "$out" | grep -A1 'dws-hub' | grep -q '状态=active' && ok "status 按真实 unit 探测（active 非 absent）" || bad "status 未按真实 unit 探测：$(printf '%s' "$out" | grep -A1 dws-hub | tr '\n' ' ')"
+
+# doctor：adopted 且未启用 → 只警告不判失败（红队 high#2）
+rm -f "$SVC_STATE_DIR/dws-hub.service"
+out="$(run doctor 2>&1)"; rc=$?
+printf '%s' "$out" | grep -q '✗ dws-hub' && bad "doctor 把 adopted 判成失败" || ok "doctor 不把 adopted 判失败"
+[ "$rc" = 0 ] && ok "doctor rc=0（adopted 仅警告）" || bad "doctor rc=$rc"
+
+# adopt 覆盖 install 条目 → 默认拒绝，--takeover 才接管（红队 high#5）
+run install same --cmd 'echo same' --interval 600 --allow-unstable --desc 'takeover 用例' >/dev/null 2>&1
+run adopt same.service --type service >/dev/null 2>&1; rc=$?
+[ "$rc" = 2 ] && ok "adopt 覆盖非 adopted 条目被拒（防孤儿 crontab）" || bad "adopt 静默覆盖了 install 条目（rc=$rc）"
+run adopt same.service --type service --takeover >/dev/null 2>&1; rc=$?
+[ "$rc" = 0 ] && ok "adopt --takeover 可显式接管" || bad "--takeover 未生效（rc=$rc）"
+
+# uninstall adopted：只删登记，不动对方 unit（红队 medium#6）
+: > "$SVC_DIR/foreign.service"
+run adopt foreign.service >/dev/null 2>&1
+run uninstall foreign >/dev/null 2>&1
+[ -f "$SVC_DIR/foreign.service" ] && ok "uninstall adopted 不删对方 unit" || bad "uninstall adopted 删了对方 unit"
+
 echo "── periodic：calendar + weekdays ──"
 run install daily --cmd 'echo d' --calendar 09:30 --weekdays 1-5 --allow-unstable --desc "日历任务" >/dev/null 2>&1
 grep -F '# dia-job:daily' "$CRON_TABLE" | grep -q '^30 9 \* \* 1,2,3,4,5' && ok "calendar+weekdays → 30 9 * * 1,2,3,4,5" \

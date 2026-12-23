@@ -272,12 +272,14 @@ Agent 入口：[`llms.txt`](https://github.com/minonl/dia/blob/main/llms.txt)（
 |---|---|
 | [变更契约：persona 数据根授权合成（`access`）](change-contracts/persona-access.md) | 变更：dia.json 新增 access: {read, write, env}，persona add/render/use 在 opencode agent |
 | [跨会话通信：语义、排序与指标（M1）](design/comm-semantics.md) | 状态：M1 已实现（2026-11-06 ~ 11-09）｜代码：src/collab.ts、src/msg-priority.ts、dia collab stats |
+| [dia 命令信息架构（IA）审查与目标方案](design/command-ia.md) | 状态：设计稿（2026-12-23，designed；先文档后改，未改命令行为）。 |
 | [优先级 × 依赖：任务编排语义（M1）](design/graph-prio-dag.md) | 状态：已实现（2026-11-06）｜代码：src/plan.ts（派生纯函数）、src/task.ts（split）、src/graph.ts（契约） |
 | [关系图界面：派生量上屏（M1 UI）](design/graph-ui-m1.md) | 状态：已实现（2026-11-09）｜实现：src/graph-html/{render,template}｜上游：graph-prio-dag.md |
 | [dia graph Web（M1）设计：真实数据 → 单文件静态导出](design/graph-web-m1.md) | 状态：M1 设计（2026-11-06）｜前置：graph-web.md（视觉稿 v0.3）、graph-web-mockup.html（交互原型） |
 | [graph live 服务（M2 设计，可选包）](design/graph-web-m2.md) | 状态：M2a 已实现（2026-11-09）：packages/graph-web + dia graph --serve |
 | [dia graph Web 视觉设计稿（v0.3）](design/graph-web.md) | 落地状态（2026-11-06）：M1 已实现 dia graph --export-html（真实账本 → 单文件静态 HTML，无网络）； |
 | [层模型与授权策略（Layer & Policy）](design/layer-policy.md) | 状态：设计稿（2026-12-23，designed；待实现）。范围：dia 内核 / kit / persona 多层栈 / project 四层资产归属、优先级、授权（R/G/P）、验收凭据（attestation）、override lease 与 verify 维护。 |
+| [本地开发与 Verdaccio：免发布验证 dia 包](design/local-dev-verdaccio.md) | 状态：设计稿（2026-12-23，designed；未改动本机全局配置）。目标：改 dia 代码时不用等 npm 发布/GitHub PR 才能验证个人 @minonl/dia 包， |
 | [dia msg 重新设计：从「能发」到「可证送达、可复盘」](design/msg-reliability-redesign.md) | 日期：2026-11-10 ｜ 状态：P0–P3 已实现（dsh 插件：包 + 安装器 + dump-config 校验；真机 dsh 启动未实跑） ｜ 触发：用户实测「对方在处理完等我回复时，完全没收到我们消息的迹象」；团队三角色复核（现状口径 / 传输层 / 指标与测试） |
 | [dia msg 语义 v2（设计草案 · 2026-12-04）](design/msg-semantics-v2.md) | 触发：2026-12-04 用户报「回执照像草稿 / 对方要等我再发一句话才处理」。 |
 | [固定席位 + 上下文亲和（M2 设计）](design/seat-scheduling-m2.md) | 状态：M2a 已实现（2026-11-09）：dia graph --next --seats N｜src/seats.ts |

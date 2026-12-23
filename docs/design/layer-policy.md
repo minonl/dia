@@ -118,7 +118,7 @@ persona / kit / project 共用同一套资产段；新字段全部**可选**，�
 | 类 | 语义 | 冲突处理 | 例子 |
 |---|---|---|---|
 | **R 红线** | 绝不/永不可豁免的禁止或安全底线；`non_waivable` | 任一适用 → 拒绝（最终）；不能被 lease/override/高优先级层放宽 | 不做凭据外泄（R37）、不伪造证据/审计、不删他人数据、不改 audit/freeze/policy、create.infra 人工发布按钮、共享主干 force-push |
-| **G 门禁** | 必须满足的义务；可按 scope 声明，多 scope 同时适用时逐项满足取最严 | 每个 gate 单独判「满足（证据）→ 豁免（waivable_by）→ 拒绝」；`non_waivable` 只能满足 | project `review-required`；pipeline/discussions；`acceptance-required`（**个人改造也强制验收，不可豁免**）；change-contract |
+| **G 门禁** | 必须满足的义务；可按 scope 声明，多 scope 同时适用时逐项满足取最严 | 每个 gate 单独判「满足（证据）→ 豁免（waivable_by）→ 拒绝」；`non_waivable` 只能满足 | project `review-required`；pipeline/discussions；`G.acceptance`（**个人改造也强制验收，不可豁免；push 与 merge 双入口校验**）；change-contract |
 | **P 偏好/许可** | 默认行为/通道许可；可在 R/G 满足后生效 | 无 gate 约束时按 `project > personal > domain > kit > dia` 做隐式顺序；`applies_to` 精确限定 scope | 「自有 MR 验收+独立 review 后自合」；「个人仓允许直接推送」；squash；通知风格 |
 
 **合成算法（确定性；可单测）**：
@@ -150,10 +150,10 @@ applies_to: { repo: "fed/**", branch: "main", action: merge, env: any, change_cl
 kind: G | R | P
 effect: require | forbid | permit | prefer
 gate: review                              # G 用
-non_waivable: false -> true
+non_waivable: false        # true = 只可满足，不可豁免
 waivable_by: [maintainer_lease, human_explicit]
 evidence_required: [acceptance_credential, control_group]   # 可用等价证据
-ttl: 24h
+evidence_ttl: 24h          # 凭据有效期（与 lease TTL 独立）
 ```
 
 - 跨层覆盖：`overrides: [{id, reason}]`；`shadowed` 由 `dia resolve --why` 输出；
@@ -165,18 +165,18 @@ ttl: 24h
 | 事实 | 可否只读获得 | 命令/来源（实测 2026-12-23） | 备注 |
 |---|---|---|---|
 | 当前用户 / 角色 | ✅ | `glab api user`；`projects/<enc>/members/all/<uid>`（`access_level` 50/40/30） | 需每仓实时读，**不能信任本地 git 身份**；探测失败 fail-closed |
-| 保护分支 / push-merge 角色 / allow_force_push | ✅ | `glab api projects/<enc>/protected_branches` | 例：`hummus main` push=[40] merge=[30] allow_force_push=true；`dockerfiles-v2` 无保护 |
+| 保护分支 / push-merge 角色 / allow_force_push | ✅ | `glab api projects/<enc>/protected_branches` | 例：`fed/lyzr/hummus` @main push=[40] merge=[30] allow_force_push=true；`infrastructure/dockerfiles-v2` @master 有保护（push/merge=[40]，allow_force_push=false）；**不同仓不同，必须逐仓实时读，不缓存假设** |
 | pipeline / discussions 强制 | ✅ | `only_allow_merge_if_pipeline_succeeds`、`only_allow_merge_if_all_discussions_are_resolved` | 服务端会拦 |
 | **required approvals / reviewer 规则** | ❌ **CE 404** | `approval_rules` / `approvals` 返回 404 | 标 `undetermined`；按规则/个人层声明或 fail-closed（不假绿） |
 | 服务端实际拦截 | 部分 | 分支保护 push/merge 角色、pipeline、discussions、`merge --sha`（head 校验） | **不强制 LGTM/reviewer**（纯政策）→ 必须由 policy + 合并 wrapper 执行 |
-| 用户显式授权 | 本机 | 交互式 `--i-am-human`（人类输入；非 agent 自签） | 记录审计；不构成长期授权 |
+| 用户显式授权 | 本机（**现状弱点**） | 现有 `--i-am-human` 只是 flag 存在性检查（`freeze thaw` 用 `has(args,"--i-am-human")`），无交互/来源校验，agent 可传 | 设计 P1 要求：**交互 TTY 确认（非 TTY 拒绝）+ 明确确认词 + 审计 tty/uid/ts**；仍非密码学身份，残余风险写入审计；不构成长期授权 |
 
 ### 2.5 场景示例
 
 | 场景 | 规则合成 | 结果 |
 |---|---|---|
-| **maintainer 单独合项目仓（要求 review）** | `G.review` 生效；`P.self_merge` 需 R/G 先过 | ① 补独立 review 凭据（若 project 声明 evidence_equivalent）→ 通过；② 或 `G.review` 若声明 `waivable_by:[maintainer_lease]` → `dia lease` + 用户显式 `--i-am-human` + 证据凭据 + 审计 + 24h 后验；③ `non_waivable` 则必须 review |
-| **个人仓允许直接推送** | personal 层 `P.permit`（`applies_to.repo: "min.zhao/**", action: push`）；`G.acceptance` 仍必满足 | 通道许可≠免验收：**仍必须产出验收凭据**（个人改造强制验收）；只允许省掉人工 review 流程/走直推通道，不省 checks/独立 review 若 gate 要求；不跨 scope 继承、不碰组织红线 |
+| **maintainer 单独合项目仓（要求 review）** | `G.review` 生效；`P.self_merge` 需 R/G 先过 | ① 补独立 review 凭据（若 project 声明 evidence_equivalent：**不同模型 + session_id≠author**）→ 通过；② 或 `G.review` 若声明 `waivable_by:[maintainer_lease]` → `dia lease` + 交互 TTY 人类确认（非仅 flag）+ 证据凭据 + 审计 + 24h 后验；③ `non_waivable` 则必须 review |
+| **个人仓允许直接推送** | personal 层 `P.permit`（`applies_to.repo: "min.zhao/**", action: push`）；`G.acceptance` 仍必满足 | 通道许可≠免验收：**仍必须产出验收凭据**（个人改造强制验收）；**执行入口：pre-push 守卫（`dia wt guard pre-push`/`dia push`）对 head 校验凭据，无凭据拒绝推送**，并非只有 MR/merge wrapper 校验；只允许省掉人工 review 流程/走直推通道，不省 checks/独立 review 若 gate 要求；不跨 scope 继承、不碰组织红线 |
 | **force-push protected 分支** | 默认 `G.forbid`（即使 `allow_force_push=true` capability 允许） | 必须 owner/maintainer + **人类逐次确认**（`--i-am-human` 也**不进 lease**）+ 记录 `old_sha`/备份 + 审计；共享主干 / non_waivable 一律拒绝 |
 | **个人仓低风险 MR（验收+独立 review）** | `G.acceptance` + `G.review`；project/personal 预注册「证据等价」→ 独立 reviewer（不同模型/新 session，session_id ≠ author）+ 全套 checks + 对照组 → 凭据满足 | 通过并允许 owner 自合（`P`）；凭据绑定 head_sha/diff_hash，head 变即失效；自动写入审计；失败/缺对照 → 拒绝 |
 
@@ -185,7 +185,7 @@ ttl: 24h
 1. `G.review`：允许规则声明 `waivable_by: [maintainer_lease]`（仍需 human 授权 + TTL + 证据 + 审计 + 后验）；若声明 `non_waivable: true` 则不可豁免。
 2. `force-push protected`：**人类逐次确认**（不是 lease 可覆盖项）。
 3. **个人仓 / 低风险证据等价**：允许预注册「独立 reviewer（不同模型/新 session）+ 全套测试 + 对照组凭据」满足 review gate；属策略声明，非临场豁免；高风险/发布不在等价范围。
-4. **个人改造强制验收**：`G.acceptance` 对所有改动（含个人仓/个人改造/文档）生效且 `non_waivable: true`；「允许直接推送」只是通道许可 P，不免验收。最低凭据等级按 change_class 预注册（docs 也要 lint/links 证据；code 至少自动检查+独立 review；发布/高风险另加人工 gate）。
+4. **个人改造强制验收**：`G.acceptance` 对所有改动（含个人仓/个人改造/文档）生效且 `non_waivable: true`；「允许直接推送」只是通道许可 P，不免验收。最低凭据等级按 change_class 预注册（docs 也要 lint/links 证据；code 至少自动检查+独立 review；发布/高风险另加人工 gate）。**双入口执行**：push（pre-push 守卫/`dia push`）与 merge（`yan-mr`/合并 wrapper）都必须校验 head 的有效凭据；个人仓直推无凭据 → 拒绝。
 
 ## 3. 验收凭据（attestation）
 
@@ -205,9 +205,9 @@ ttl: 24h
 }
 ```
 
-- 存储：`~/.dia/evidence/<id>.json`（本地权威）；可选项目副本 `.dia/evidence/<head_sha>.json`（仅当项目规范要求；不含敏感输出）；MR 描述/评论只放凭据哈希；哈希链由 `dia audit verify --chain` 校验（需设 `DIA_AUDIT_CHECKPOINT`）。
-- **防自证/防伪造**：review 必须独立 reviewer（`session_id != author`；优先不同模型）且 bind `diff_hash`；checks 必须真实执行、记录 `cmd + exit + log_sha256 + ran_at`（R39/R54）；失败用例必须做基线对照（R67）；数字类断言对齐真实不变量与对照组（R42）；`head_sha/diff_hash` 任一变化 → 凭据失效；一次性消费（merge 前实时校验并标记 used）；禁止把绝对位置或可重放 nonce 写进凭据（用内容哈希 + HEAD 绑定）。
-- **与现有 dia 能力差距（实测）**：`dia audit append/verify --chain` 已可作 append-only 审计（seq/prev_hash/hash）；`dia freeze` 有；`dia team gate` 已有 judge 产物（command/exit/ms/ts/judge.log，mock 拒）但**无 sha/输出哈希**；`dia claims` 的 lease 仅告知不阻断；证据目前自由文本。→ 需新建：凭据 schema、sha/输出哈希、head 绑定、一次性消费、策略评估；`dia wt gate` 仅 help 未见实现（补实现）。
+- 存储：`~/.dia/evidence/<id>.json`（本地权威）；可选项目副本 `.dia/evidence/<head_sha>.json`（仅当项目规范要求；不含敏感输出）；MR 描述/评论只放凭据哈希；凭据链由 **`dia attest verify`** 校验（新命令；`dia audit verify --chain` 只校验 `audit.jsonl` 链，不覆盖 `~/.dia/evidence`）；两链以凭据/waiver id 相互引用，并设 `DIA_AUDIT_CHECKPOINT` 锚定。
+- **防自证/防伪造**：review 必须独立 reviewer：**`session_id != author` 且 `model != author_model`**（模型无法识别/不可判定 → fail-closed，转人工 review）且 bind `diff_hash`；checks 必须真实执行、记录 `cmd + exit + log_sha256 + ran_at`（R39/R54）；失败用例必须做基线对照（R67）；数字类断言对齐真实不变量与对照组（R42）；`head_sha/diff_hash` 任一变化 → 凭据失效；一次性消费（merge 前实时校验并标记 used）；禁止把绝对位置或可重放 nonce 写进凭据（用内容哈希 + HEAD 绑定）。
+- **与现有 dia 能力差距（实测）**：`dia audit append/verify --chain` 已可作 append-only 审计（seq/prev_hash/hash）；`dia freeze` 有；`dia team gate` 已有 judge 产物（command/exit/ms/ts/judge.log，mock 拒）但**无 sha/输出哈希**；`dia claims` 的 exclusive lease 冲突会抛 `E_CLAIM_LEASE`（与 `dia lease` 是不同机制，不复用）；证据目前自由文本。→ 需新建：凭据 schema、sha/输出哈希、head 绑定、一次性消费、策略评估；`dia wt gate` **已实现**（`packages/wt/bin/dia-wt` `cmd_gate`：check+doctor+干净+ahead），无需补实现。
 - **scrumble 边界**：scrumble DoD 无 override 通道且状态由证据派生；**不接受未校验/自签凭据**；`dia` 校验后的凭据可作 `definition_of_done.evidence` 的输入，但状态派生仍只在 scrumble 侧、不写 `data/**`/snapshot。
 
 ### 3.2 凭据等级（按 change_class 预注册；个人也强制）
@@ -216,7 +216,7 @@ ttl: 24h
 |---|---|---|
 | L0 | 校验命令 + 退出码（如 docs: lint/links/check） | docs-only（最低） |
 | L1 | L0 + 输出哈希 + 基线/对照组 + head/diff 绑定 | config / low-risk 小改 |
-| L2 | L1 + **独立 reviewer**（session_id ≠ author；建议跨模型）+ 失败对照测试 | code / 个人仓常规改动；个人仓允许用 L2 满足 review gate |
+| L2 | L1 + **独立 reviewer**（session_id ≠ author **且 model ≠ author**；不可判定则 fail-closed）+ 失败对照测试 | code / 个人仓常规改动；个人仓允许用 L2 满足 review gate |
 | L3 | L2 + 项目 verify/drift 或人工 reviewer | UI/业务代码/接口契约；高风险 |
 | L4 | 人工 review + 发布人工点击（create.infra 等） | 发布/高危/不可逆 |
 
@@ -232,7 +232,7 @@ dia lease grant --repo <R> --gate review --actions merge \
 dia lease status | revoke | review
 ```
 
-- **谁可授**：仓库 owner/maintainer（只读探测，失败 fail-closed）+ **本机人类显式 `--i-am-human`**；agent 不可自授/续期需重新人类确认。
+- **谁可授**：仓库 owner/maintainer（只读探测，失败 fail-closed）+ **本机人类确认**：`--i-am-human` 必须由**交互 TTY 二次确认（非 TTY 拒绝 + 明确确认词）**取得（现有 `--i-am-human` 仅 flag 检查，设计 P1 补强）；agent 不可自授/自动续期需重新人类确认。
 - **范围**：仅声明了 `waivable_by` 的 gate；repo + action 精确匹配；TTL ≤ 60m（上限 2h，超时须重授权）；不跨仓库、不批量。
 - **绝不进 lease**：R 红线全部；`G.acceptance`（个人改造强制验收）；`force-push protected`（须人类逐次确认）；外发消息/@人；`/data` 删除移动；create.infra 发布点击；凭据操作；共享主干改历史。
 - **留痕**：`dia audit append --decision waive --risk N --note override:<lease-id>`；MR 固定「Override 留痕块」（原因 / 证据哈希 / 审计行 / 后验期限）；waiver 率进 `dia audit score`/指标；24h 内必须 `dia lease review` 后验，逾期拒绝续租；
@@ -281,10 +281,11 @@ dia lease status | revoke | review
 
 ### 6.3 验收判据（实现时）
 
-- resolver 矩阵 fixtures：4 层 × 知识/word/playbook/skill/verify/models 冲突/shadow/override 各至少 1 例；同层同 id 冲突必须 exit 非 0；
+- resolver 矩阵 fixtures：4 层 × 知识/playbook/skill/verify/models 冲突/shadow/override 各至少 1 例；同层同 id 冲突必须 exit 非 0；
 - policy fixtures：红线条目（不可豁免）、G 集合（多 scope 取并集）、P 生效条件、缺证据/角色探测失败 fail-closed、Approval undetermined 分支；
 - attest：篡改 checks/log_hash/head_sha/diff_hash 或过期/二次消费必须校验失败；独立 reviewer `session_id == author` 必须拒绝；
-- lease：TTL 过期自动失效；非 owner/maintainer/无 `--i-am-human` 必须拒绝；红线 gate 无法写入 lease；
+- lease：TTL 过期自动失效；非 owner/maintainer/无 `--i-am-human` 必须拒绝；**非 TTY 或拒绝确认必须拒绝**；红线 gate 无法写入 lease；
+- push/merge 双入口：个人仓直推无有效凭据被 pre-push 守卫/`dia push` 拒绝；有 L2 凭据（不同模型 + session≠author）可推；merge wrapper 同样校验；
 - verify drift：改 feature map 中路径/路由后必须报差异；修好后通过；
 - 回归：现有 `kb`/`persona`/`kit` CLI 行为不变（旧命令与 JSON schema 兼容）。
 
@@ -297,7 +298,7 @@ dia lease status | revoke | review
 | 阶段 | 内容 | 判据 | 回退 |
 |---|---|---|---|
 | **P0（过渡）** | 本设计文档 + `tests/policy/scenarios.json`（含 maintainer/个人仓直推+强制验收/force-push/证据等价 4 场景）+ `scripts/policy-check.mjs` 纯计算裁定；MR 模板加固定 Override 留痕块；临时绕过用 `dia audit append --decision waive --risk N --note override:<id>` + 24h 后验（人工） | fixtures 输出符合预期；样例 MR 有审计行；零行为改动 | 纯文档/脚本 revert |
-| **P1（凭据+lease 最小）** | `dia policy check/explain`（只读评估）、`dia attest create/verify`、`dia lease grant/status/revoke/review`、`dia resolve` 初版、合并 wrapper 校验有效凭据/合法 waiver 才放行（`yan-mr`/合并脚本）；`DIA_AUDIT_CHECKPOINT` 启用；角色探测 fail-closed；`approval_rules` 不可读 → undetermined 规则 | `policy-check` + attest 篡改/自证/过期/一次性用例全过；head 变 → 拒绝；无凭据 → 拒绝；lease 红线/越权被拒；旧 CLI 回归全绿 | 关新命令（默认不启用校验开关）/回滚 MR；旧流程保留 |
+| **P1（凭据+lease 最小）** | `dia policy check/explain`（只读评估）、`dia attest create/verify`（含凭据链）、`dia lease grant/status/revoke/review`（交互 TTY 确认 + TTL）、`dia resolve` 初版、**push+merge 双入口 wrapper**：pre-push 守卫/`dia push`（个人仓直推也校验凭据）+ `yan-mr`/合并脚本校验有效凭据/合法 waiver；`DIA_AUDIT_CHECKPOINT` 启用；角色探测 fail-closed；`approval_rules` 不可读 → undetermined 规则 | `policy-check` + attest 篡改/自证/过期/一次性用例全过；head 变 → 拒绝；无凭据 → 拒绝（含直推）；独立 reviewer 必须不同模型且 session≠author；lease 红线/越权/无 TTY 被拒；旧 CLI 回归全绿 | 关新命令（默认不启用校验开关）/回滚 MR；旧流程保留 |
 | **P2（project + verify）** | `.dia/project.json` + `dia verify list/run/drift` + hummus `verify-hummus` 试点（feature map+probe+基线）；`dia doctor/lint` 漂移/过期/冲突检查；scrumble 只读凭据衔接（校验后证据） | hummus 一个 app 的 feature map+probe 跑绿；drift 检测可行；doctor 队列可见；scrumble 状态不被 dia 写 | 删除 project manifest/关闭 verify 命令；项目无侵入回退 |
 | **P3（通用资产上收/kit 化）** | 通用 playbooks/principles/evidence 契约/verify 模板从 yan-agent/personal 迁入 dia 内置或 kit（如 `kit/process-eng`、`verify-frontend` 模板）；yan 只留乐言特化；personal 只留个人偏好 overlay（design-principles 指针化）；dabo 通过 kit 复用 | 同一资产只有一份 owner（grep 无副本）；旧路径 stubs 指针；R27/单源检查过；dabo 能取通用 playbook 不复制 | 保留旧路径指针，按 MR revert |
 
@@ -313,12 +314,13 @@ dia lease status | revoke | review
 |---|---|
 | 规则散落四处漂移（AGENTS/L2/GitLab/evidence） | 单一 `policy` 源 + 机器计算 + fixtures；改规则带回归；`dia policy explain` 可复算 |
 | 同模型自评/自签凭据 | `session_id != author` 硬校验；独立 reviewer；diff_hash + head 绑定；禁止自签证据 |
-| lease 变成常规快捷通道 | TTL≤60m（上限 2h）；仅声明可豁免 gate；人类 `--i-am-human`；waiver 率指标；逾期拒续租；红线不进 lease |
+| lease 变成常规快捷通道 | TTL≤60m（上限 2h）；仅声明可豁免 gate；人类交互 TTY 确认（非仅 flag）；waiver 率指标；逾期拒续租；红线不进 lease |
+| `--i-am-human` 自报（agent 可传） | 现状弱点：P1 改为交互 TTY 二次确认（非 TTY 拒）+ 确认词 + 审计；残余风险记录；非密码学身份 |
 | 角色探测失败/本地身份漂移 | 只信实时只读 API；失败 fail-closed；`undetermined` 不假绿 |
 | Approval 规则不可读（CE 404） | 标 `undetermined`；由项目/个人 policy 声明或人工确认；不默认放行 |
 | force-push / 数据丢失 | 默认 G.forbid；人类逐次确认；old_sha/备份；共享主干 non_waivable |
 | scrumble 状态污染 | DoD 无 override 通道；只接受校验后凭据；不写 data/snapshot |
-| 证据过期/rebase 夹带 | 绑定 head_sha+diff_hash+测试命令/日志哈希；head 变化失效；一次性消费 |
+| 证据过期/rebase 夹带 | 绑定 head_sha+diff_hash+测试命令/日志哈希；head 变化失效；一次性消费；`dia attest verify` 校验凭据链（audit 链只管 audit.jsonl） |
 | 复杂度过高 | P0 只做最小：policy-check fixtures + 审计留痕；按阶段验收不达标即停；不做完整引擎前先涨 ROI |
 
 **Kill criteria**：任何红线可被 lease/override 绕过 → 整体停；`session_id == author` 的凭据被接受 → 停；个人改造无凭据被放行 → 停；waiver 无审计/无后验自动续租 → 停；策略规则变更无回归测试 → 停。

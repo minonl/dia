@@ -46,7 +46,7 @@ verdaccio --config ~/.config/verdaccio/config.yaml --listen 127.0.0.1:4873
 - 首次认证（二选一）：
   1) 交互：`npm adduser --userconfig "$HOME/.local/share/dia-dev/npmrc" --registry http://127.0.0.1:4873`；
   2) 无 TTY（脚本）：`curl -s -X PUT -H 'Content-Type: application/json' --data '{"_id":"org.couchdb.user:dev","name":"dev","password":"<pwd>","email":"dev@local.test","type":"user","roles":[]}' http://127.0.0.1:4873/-/user/org.couchdb.user:dev` → 返回 `token` → 写入 `~/.local/share/dia-dev/npmrc`：`//127.0.0.1:4873/:_authToken=<token>`（chmod 600；不要把 token 写进仓库/日志/文档）。
-- 实测（2026-12-23）：`npm publish --registry http://127.0.0.1:4873 --tag dev` 成功发布 `0.9.0-dev.*`；隔离 prefix 安装后 `~/.local/share/dia-dev/bin/dia version` = dev 版本，现役 `dia version` 仍 `0.9.0`。
+- 实测（2026-12-23）：`npm --userconfig "$HOME/.local/share/dia-dev/npmrc" publish --registry http://127.0.0.1:4873 --tag dev` 成功发布 `0.9.0-dev.*`；隔离 prefix 安装后 `~/.local/share/dia-dev/bin/dia version` = dev 版本，现役 `dia version` 仍 `0.9.0`。
 - 停止：`kill $(cat ~/.local/share/dia-dev/verdaccio.pid)`（或 dia job 停）；数据目录 `~/.local/share/dia-dev/verdaccio-storage` 可删重建。
 
 ## 3. 开发验证流程（每次改 dia 代码）
@@ -60,7 +60,7 @@ bun test tests && bash tests/smoke.sh && bash tests/e2e.sh   # 本地测试基�
 DEV=$(node -p "require('./package.json').version + '-dev.' + Date.now()")
 cp package.json /tmp/dia-package.json.bak
 node -e 'const fs=require("fs");const p=require("./package.json");p.version=process.argv[1];fs.writeFileSync("package.json",JSON.stringify(p,null,2)+"\n")' "$DEV"
-npm publish --registry http://127.0.0.1:4873 --tag dev
+npm --userconfig "$HOME/.local/share/dia-dev/npmrc" publish --registry http://127.0.0.1:4873 --tag dev
 cp /tmp/dia-package.json.bak package.json && git checkout -- package.json   # 回到工作区干净
 
 # 装进隔离 prefix（不覆盖现役 dia）

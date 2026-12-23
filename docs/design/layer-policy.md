@@ -198,7 +198,7 @@ evidence_ttl: 24h          # 凭据有效期（与 lease TTL 独立）
   "change_class": "code", "risk": "low|med|high",
   "checks": [{ "name": "lint", "cmd": "…", "exit": 0, "log_sha256": "…", "ran_at": "…" }],
   "control_group": { "base_sha": "…", "result": "pre-existing|introduced|flaky", "detail": "…" },
-  "review": { "kind": "independent-subagent|human", "reviewer": "…", "session_id": "…(=author? ✗)", "verdict": "pass|fail", "p0": 0, "p1": 0, "diff_hash": "…" },
+  "review": { "kind": "independent-subagent|human", "reviewer": "…", "session_id": "…(≠author)", "model": "…", "author_model": "…(=model? ✗)", "verdict": "pass|fail", "p0": 0, "p1": 0, "diff_hash": "…" },
   "policy_eval": { "rules_digest": "…", "verdict": "pass|waived", "waiver_id": "…" },
   "issued_by": { "actor": "…", "role": "…" }, "issued_at": "…", "expires_at": "…", "one_time": true,
   "prev_hash": "…", "hash": "…"
@@ -206,7 +206,7 @@ evidence_ttl: 24h          # 凭据有效期（与 lease TTL 独立）
 ```
 
 - 存储：`~/.dia/evidence/<id>.json`（本地权威）；可选项目副本 `.dia/evidence/<head_sha>.json`（仅当项目规范要求；不含敏感输出）；MR 描述/评论只放凭据哈希；凭据链由 **`dia attest verify`** 校验（新命令；`dia audit verify --chain` 只校验 `audit.jsonl` 链，不覆盖 `~/.dia/evidence`）；两链以凭据/waiver id 相互引用，并设 `DIA_AUDIT_CHECKPOINT` 锚定。
-- **防自证/防伪造**：review 必须独立 reviewer：**`session_id != author` 且 `model != author_model`**（模型无法识别/不可判定 → fail-closed，转人工 review）且 bind `diff_hash`；checks 必须真实执行、记录 `cmd + exit + log_sha256 + ran_at`（R39/R54）；失败用例必须做基线对照（R67）；数字类断言对齐真实不变量与对照组（R42）；`head_sha/diff_hash` 任一变化 → 凭据失效；一次性消费（merge 前实时校验并标记 used）；禁止把绝对位置或可重放 nonce 写进凭据（用内容哈希 + HEAD 绑定）。
+- **防自证/防伪造**：review 必须独立 reviewer：**`session_id != author` 且 `model != author_model`**（模型无法识别/不可判定 → fail-closed，转人工 review）且 bind `diff_hash`；凭据中记录 `review.model/author_model`，`dia attest verify` 复核该约束；checks 必须真实执行、记录 `cmd + exit + log_sha256 + ran_at`（R39/R54）；失败用例必须做基线对照（R67）；数字类断言对齐真实不变量与对照组（R42）；`head_sha/diff_hash` 任一变化 → 凭据失效；一次性消费（merge 前实时校验并标记 used）；禁止把绝对位置或可重放 nonce 写进凭据（用内容哈希 + HEAD 绑定）。
 - **与现有 dia 能力差距（实测）**：`dia audit append/verify --chain` 已可作 append-only 审计（seq/prev_hash/hash）；`dia freeze` 有；`dia team gate` 已有 judge 产物（command/exit/ms/ts/judge.log，mock 拒）但**无 sha/输出哈希**；`dia claims` 的 exclusive lease 冲突会抛 `E_CLAIM_LEASE`（与 `dia lease` 是不同机制，不复用）；证据目前自由文本。→ 需新建：凭据 schema、sha/输出哈希、head 绑定、一次性消费、策略评估；`dia wt gate` **已实现**（`packages/wt/bin/dia-wt` `cmd_gate`：check+doctor+干净+ahead），无需补实现。
 - **scrumble 边界**：scrumble DoD 无 override 通道且状态由证据派生；**不接受未校验/自签凭据**；`dia` 校验后的凭据可作 `definition_of_done.evidence` 的输入，但状态派生仍只在 scrumble 侧、不写 `data/**`/snapshot。
 
@@ -268,6 +268,7 @@ dia lease status | revoke | review
 | `dia attest create|verify|show|list` | 凭据签发（校验 checks 真跑、独立 reviewer、绑定 head_sha/diff_hash）→ 内容寻址 JSON；验证（hash 链、过期/一次性、head 匹配） |
 | `dia lease grant|status|revoke|review` | 受控豁免租约（§4）；写 `audit --decision waive` |
 | `dia verify list|run|drift` | 读 project/kit 的 verify 定义 → 跑 probe/对照 → 三态 evidence；漂移检查 + 队列 |
+| `dia push` | 经 pre-push 守卫校验有效凭据/策略后才执行 git push（个人仓直推同入口；与 `dia wt guard pre-push` hook 等价保护） |
 | `dia doctor` / `dia lint` 扩展 | 优先级/覆盖冲突、重复 ID、悬空 override、未验收/过期凭据、verify 漂移/过期、kit lock、角色探测失败、Approval undetermined 提示；exit 语义沿用 |
 | `dia kb` | 命中带 `source`/`priority`/`shadowed`；`kb get/path` 走层解析（`playbook:`/`verify:` 地址）；`--scope` 过滤 |
 | `dia kit` 扩展 | `kit validate` 支持新资产段；project `requires` pin kit；kit 模板不进执行 |
@@ -283,7 +284,7 @@ dia lease status | revoke | review
 
 - resolver 矩阵 fixtures：4 层 × 知识/playbook/skill/verify/models 冲突/shadow/override 各至少 1 例；同层同 id 冲突必须 exit 非 0；
 - policy fixtures：红线条目（不可豁免）、G 集合（多 scope 取并集）、P 生效条件、缺证据/角色探测失败 fail-closed、Approval undetermined 分支；
-- attest：篡改 checks/log_hash/head_sha/diff_hash 或过期/二次消费必须校验失败；独立 reviewer `session_id == author` 必须拒绝；
+- attest：篡改 checks/log_hash/head_sha/diff_hash 或过期/二次消费必须校验失败；独立 reviewer `session_id == author` **或 `model == author_model`** 必须拒绝；
 - lease：TTL 过期自动失效；非 owner/maintainer/无 `--i-am-human` 必须拒绝；**非 TTY 或拒绝确认必须拒绝**；红线 gate 无法写入 lease；
 - push/merge 双入口：个人仓直推无有效凭据被 pre-push 守卫/`dia push` 拒绝；有 L2 凭据（不同模型 + session≠author）可推；merge wrapper 同样校验；
 - verify drift：改 feature map 中路径/路由后必须报差异；修好后通过；
@@ -323,7 +324,7 @@ dia lease status | revoke | review
 | 证据过期/rebase 夹带 | 绑定 head_sha+diff_hash+测试命令/日志哈希；head 变化失效；一次性消费；`dia attest verify` 校验凭据链（audit 链只管 audit.jsonl） |
 | 复杂度过高 | P0 只做最小：policy-check fixtures + 审计留痕；按阶段验收不达标即停；不做完整引擎前先涨 ROI |
 
-**Kill criteria**：任何红线可被 lease/override 绕过 → 整体停；`session_id == author` 的凭据被接受 → 停；个人改造无凭据被放行 → 停；waiver 无审计/无后验自动续租 → 停；策略规则变更无回归测试 → 停。
+**Kill criteria**：任何红线可被 lease/override 绕过 → 整体停；`session_id == author` 或 `model == author_model` 的凭据被接受 → 停；个人改造无凭据被放行 → 停；waiver 无审计/无后验自动续租 → 停；策略规则变更无回归测试 → 停。
 
 ## 9. 参考
 

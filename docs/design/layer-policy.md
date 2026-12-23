@@ -314,7 +314,7 @@ dia lease status | revoke | review
 | 风险 | 缓解/探测 |
 |---|---|
 | 规则散落四处漂移（AGENTS/L2/GitLab/evidence） | 单一 `policy` 源 + 机器计算 + fixtures；改规则带回归；`dia policy explain` 可复算 |
-| 同模型自评/自签凭据 | `session_id != author` 硬校验；独立 reviewer；diff_hash + head 绑定；禁止自签证据 |
+| 同模型自评/自签凭据 | `session_id != author` **且 `model != author_model`** 硬校验；独立 reviewer；diff_hash + head 绑定；禁止自签证据 |
 | lease 变成常规快捷通道 | TTL≤60m（上限 2h）；仅声明可豁免 gate；人类交互 TTY 确认（非仅 flag）；waiver 率指标；逾期拒续租；红线不进 lease |
 | `--i-am-human` 自报（agent 可传） | 现状弱点：P1 改为交互 TTY 二次确认（非 TTY 拒）+ 确认词 + 审计；残余风险记录；非密码学身份 |
 | 角色探测失败/本地身份漂移 | 只信实时只读 API；失败 fail-closed；`undetermined` 不假绿 |

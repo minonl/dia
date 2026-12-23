@@ -2,6 +2,9 @@
 
 > 2026-11-06 用户定调：dws-hub 作为 **channel 层**重构，同时把 git / node 这类**通用工程经验**抽成 **kit 层**，
 > 让 yan-agent 更薄、更专业，dabo 等其它 persona 直接复用。本文定 kit 的边界、清单、检索、治理与迁移顺序。
+>
+> **2026-12-23 扩展**：kit 资产段新增可选 `playbooks / principles / verify(模板) / models / policy / overrides`（schema:1 兼容）；
+> kit 在四层模型中的位置、覆盖/优先级、R/G/P 授权与 verify 维护见 [`design/layer-policy.md`](design/layer-policy.md)（仍：不带人格、默认无执行权）。
 
 ## 0. 三层模型
 

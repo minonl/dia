@@ -15,28 +15,29 @@
 ## 2. 本地 registry 配置（一次性；不改全局 npm）
 
 ```bash
-mkdir -p ~/.config/verdaccio ~/.local/share/dia-dev/verdaccio-storage
-cat > ~/.config/verdaccio/config.yaml <<'YAML'
-storage: ~/.local/share/dia-dev/verdaccio-storage
+mkdir -p "$HOME/.config/verdaccio" "$HOME/.local/share/dia-dev/verdaccio-storage"
+cat > "$HOME/.config/verdaccio/config.yaml" <<YAML
+storage: $HOME/.local/share/dia-dev/verdaccio-storage
 auth:
   htpasswd:
-    file: ~/.config/verdaccio/htpasswd
-    max_users: -1            # 关闭注册；首次用 npm adduser 建本地账号
+    file: $HOME/.config/verdaccio/htpasswd
+    max_users: 10             # 允许首次 npm adduser 建本地账号；建完可改 -1 并重启
 uplinks:
   npmjs:
     url: https://registry.npmjs.org/
 packages:
   '@minonl/*':
-    access: $all
-    publish: $authenticated
-    unpublish: $authenticated
+    access: \$all
+    publish: \$authenticated
+    unpublish: \$authenticated
   '**':
-    access: $all
-    publish: $authenticated
+    access: \$all
+    publish: \$authenticated
     proxy: npmjs
 listen: 127.0.0.1:4873
 log: { type: stdout, format: pretty, level: warn }
 YAML
+# 注意：Verdaccio 配置不展开 ~；上面用未加引号的 heredoc 把 $HOME 展开成绝对路径
 # 启动（前台调试；需要常驻可用 dia job 托管，勿直接改全局 launchd）
 verdaccio --config ~/.config/verdaccio/config.yaml --listen 127.0.0.1:4873
 ```
@@ -60,14 +61,14 @@ npm publish --registry http://127.0.0.1:4873 --tag dev
 cp /tmp/dia-package.json.bak package.json && git checkout -- package.json   # 回到工作区干净
 
 # 装进隔离 prefix（不覆盖现役 dia）
-npm install -g --prefix ~/.local/share/dia-dev/node_modules --registry http://127.0.0.1:4873 @minonl/dia@dev
-DEV_DIA=~/.local/share/dia-dev/node_modules/.bin/dia
+npm install -g --prefix ~/.local/share/dia-dev --registry http://127.0.0.1:4873 @minonl/dia@dev
+DEV_DIA=~/.local/share/dia-dev/bin/dia   # npm -g --prefix 的 bin 在 <prefix>/bin（非 node_modules/.bin）
 $DEV_DIA version && $DEV_DIA doctor --json | head      # 冒烟
 ```
 
 - 验证通过后再走正常流程：提交 → push 分支 → PR → CI（ubuntu+macos）→ owner 合并；`release.sh` / tag / npm 正式发布不变。
 - 若要对比现役版本：`~/.local/bin/dia version`（稳定） vs `$DEV_DIA version`（dev）；**不要把 dev 装到 `~/.local/bin/dia`**。
-- 可选替代（无 Verdaccio 时）：`bun run build && npm pack` → `npm install -g --prefix ~/.local/share/dia-dev/node_modules ./minonl-dia-*.tgz`。
+- 可选替代（无 Verdaccio 时）：`bun run build && npm pack` → `npm install -g --prefix ~/.local/share/dia-dev ./minonl-dia-*.tgz`（同样得到 `~/.local/share/dia-dev/bin/dia`）。
 - 清理：`npm unpublish --registry http://127.0.0.1:4873 @minonl/dia@dev` 不需要（本地 registry 可整目录删）；确认 `~/.local/share/dia-dev` 体积定期清。
 
 ## 4. 约束与验收

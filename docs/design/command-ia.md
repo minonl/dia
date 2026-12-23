@@ -23,8 +23,8 @@
 | 4 | 工作管理 7 概念并存 | `wb` / `wb track` / `beat` / `task` / `graph` / `claim` / `team`，track↔task↔graph 关系不明 |
 | 5 | 装配边界 | `persona`（含知识/技能/命令/数据根） vs `kit` vs `service` vs `agents`；`dia cmd` vs `dia <persona-cmd>` 的内置优先 |
 | 6 | 副作用不可见 | `kb index`(写索引)、`persona add`(git+写宿主)、`wt create`(external)、`msg deliver`(起宿主进程)、`graph --serve`(起 HTTP)、`job install/uninstall`(写系统载体) |
-| 7 | 三份清单不一致 | `--help`（~50 行） vs `capabilities --json`（48 actions；`wt` 只 3 条、`task` 2 条、`graph` 2 条） vs `guide` 仅 7 主题 |
-| 8 | 通用 CLI 混入领域词 | `ingest sessions --domain dabo\|yan` 把具体 persona 名写进 dia 参数；`persona` 与 `kit` 同名字段（knowledge/skills/kits）语义不同 |
+| 7 | 三份清单不一致 | `--help`（`help.ts` 手写，87 行） vs `capabilities --json`（48 actions；`wt` 4 条、`task` 2 条、`graph` 2 条）；`guide.ts` 已复用 capabilities ACTIONS（已收口），真正双抄是 `help.ts` vs `capabilities.ts`；`guide` 仅 7 主题 |
+| 8 | 通用 CLI 混入领域词 | `ingest sessions --domain dabo\|yan` 把具体 persona 名写进 dia 参数；`persona` 与 `kit` 近名字段（`knowledge`/`skills`；`kits` 仅 persona 有）语义不同 |
 | 9 | 语法不统一 | `noun verb`（`persona add`）与 `verb noun`（`migrate data`、`price list`、`env bw run`）、历史顶层捷径（`in/out`、`wb`、`beat`）并存 |
 
 ## 2. 设计原则（pstack 映射）
@@ -46,7 +46,7 @@
 mindmap
   root((dia · 7 组 IA))
     setup
-      guide [<group>]
+      guide [<topic>]
       capabilities [--json]
       doctor [--persona]
       whoami
@@ -56,6 +56,7 @@ mindmap
       price list
       deps list / record
       cache list / gc
+      migrate data
     persona-kit-service
       persona add/create/render/list/show/path/verify/use/update/check/remove/gc/default
       kit add/list/show/verify/remove/gc
@@ -64,6 +65,7 @@ mindmap
       cmd <name> / dia <persona-cmd>
     kb
       kb index/search/query/review/path/lint/get
+      ingest sessions / ingest git
       dia --persona ID kb ...
     wt
       wt create/form/list/status/check/route/scope/clean/prune-merged/adopt/doctor/gate
@@ -93,16 +95,16 @@ mindmap
 ```
 
 **语法与分组约定**
-- 7 组是 help/guide 的第一层目录；**canonical 顶名词**保留既有的 `persona` / `kit` / `service` / `kb` / `wt` / `work` / `msg`；`guard-job` 组内 canonical 为 `guard` / `audit` / `freeze` / `run` / `resume` / `env` / `job`；`setup` 组内 canonical 统一为 `dia setup <verb>`（旧顶层 `guide/capabilities/doctor/whoami/version/update/postinstall/price/deps/cache` 变 alias）。
+- 7 组是 help/guide 的第一层目录；**canonical 顶名词**保留既有的 `persona` / `kit` / `service` / `kb` / `wt` / `work` / `msg`；`guard-job` 组内 canonical 为 `guard` / `audit` / `freeze` / `run` / `resume` / `env` / `job`；**`setup` 组保留现有短入口作为 canonical**（`guide`/`capabilities`/`doctor`/`whoami`/`version`/`update`/`postinstall`/`price list`/`deps`/`cache`/`migrate data`；不新增 `dia setup` 前缀——不为分组套一层）。
   - 不把 `persona` 改成 `dia persona-kit-service persona ...`（三层前缀违背 laziness/minimize-reader-load）；`persona-kit-service` 仅作为 help 组名。
 - **canonical 变化点**（其余保持原名）：
-  1) 新增 `dia setup <verb>` 作为元命令统一入口（alias：旧顶层 `guide/capabilities/doctor/whoami/version/update/postinstall/price/deps/cache`）；
+  1) `setup` 组不新增统一前缀：`guide/capabilities/doctor/whoami/version/update/postinstall/price list/deps/cache/migrate data` 保持现有短入口 canonical；
   2) `dia work ...` 吸收 `wb`（含 `wb track/metrics/due/brief`）、`beat`、`task`、`graph`、`claim/claims/unclaim`、`team`；
   3) 顶层 `in/out/show/ack/reply/close` → `dia msg inbox/send/show/ack/reply/close`；`collab` → `dia msg collab ...`；
   4) `dia wt guard` → `dia wt hook`（消除与顶层 `guard` 同名）；
   5) `agents` → `agent`（复数去 s；alias `agents`）；
-  6) `ingest sessions` 去掉 `--domain dabo|yan`（改为 `--persona <id>` 或 profile 配置；具体值归 persona/调用方）；
-  7) `migrate data` → `dia setup migrate data`（或 `dia setup data migrate`；归 setup 组，alias 旧入口）。
+  6) `ingest sessions` 去掉 `--domain dabo|yan`（改为 `--persona <id>` 或 profile 配置；具体值归 persona/调用方）；归 `kb` 组（采集喂知识）；
+  7) `migrate data` 保留现名（归 setup 组；不改成三层）。
 - 动词统一：`list/show/add/remove/update/verify/run/status/...`；同义动语不再造（如 `check` 仅保留为复合语义 `doctor/verify` 的别名，不在新命令用）。
 
 ## 4. 单一 registry 与生成/校验
@@ -137,7 +139,7 @@ type CommandEntry = {
 | 阶段 | 行为 | 判据/回退 |
 |---|---|---|
 | **P0 设计+registry 骨架** | 只落本文件 + registry 数据结构/校验测试（可先与现有 handler 表对接，不改命令输出） | 一致性测试通过；`capabilities` 输出新增 `group/aliases/deprecated` 字段（向后兼容，旧字段保留）；回退=revert |
-| **P1 canonical + 静默 alias** | 新增 `setup`/`work`/`msg`/`wt hook`/`agent` 等 canonical；旧入口全部经 alias 表解析→同一 handler；**不打印警告**（shadow 期 ≥1 个 release） | 每个 alias 等价测试；文档/guide 改指 canonical；CI 全绿；旧脚本仍工作 |
+| **P1 canonical + 静默 alias** | 新增 `work`/`msg`/`wt hook`/`agent` 等 canonical（`setup` 组保持原短入口）；旧入口全部经 alias 表解析→同一 handler；**不打印警告**（shadow 期 ≥1 个 release） | 每个 alias 等价测试；文档/guide 改指 canonical；CI 全绿；旧脚本仍工作 |
 | **P2 deprecate 警告 + 清引用** | alias 命中时 stderr 打印一次 `dia: "in" is deprecated; use "dia msg inbox" (removal in 1.0)`；`DIA_NO_DEPRECATION=1` 可抑制；扫描 yan-agent/dia/kits/文档引用 → 改 canonical（grep 清单/脚本） | 引用 grep 归零（已知仓库/文档）+ 用户确认；`--json` stdout 不变；回退=关警告开关 |
 | **P3 移除（下一个 major，≥1.0）** | 删除 alias（或保留仅文档说明）；CHANGELOG 写 breaking | 仅在 grep 归零 + 用户确认后；不急 |
 
@@ -167,7 +169,7 @@ dia <group> <noun> <verb> …
 ## 7. 迁移任务与验收（实现阶段）
 
 - T1 registry 模型 + 接入既有 handler 表（不改输出）+ 一致性/alias 测试 + `capabilities` 兼容扩展。
-- T2 新增 canonical：`setup` 元命令、`work` 全族、`msg` 吸收顶层快捷与 `collab`、`wt hook`、`agent`；旧入口 alias 解析。
+- T2 新增 canonical：`work` 全族、`msg` 吸收顶层快捷与 `collab`、`wt hook`、`agent`；旧入口 alias 解析（`setup` 组保持原短入口）。
 - T3 guide/docs 生成与更新（`docs/guide/*`、`llms.txt`、`README` 指针）；`dia guide` 覆盖 7 组。
 - T4 deprecate 警告 + 引用清理脚本/grep；`DIA_NO_DEPRECATION=1`。
 - T5（≥1.0）移除 alias（待用户确认）。

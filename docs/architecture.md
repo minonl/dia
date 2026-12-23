@@ -2,6 +2,11 @@
 
 > 日期 2026-10-27。本文回答一个问题：**什么该留在 dabo-agent，什么该抽到独立框架。**
 > 依据：yan-agent 实测数据 + `dabo-agent:docs/research/system-survey.md`（外部引用）。
+>
+> **2026-12-23 修订**：分层/优先级/授权/verify 维护的**落实设计**见 [`design/layer-policy.md`](design/layer-policy.md)。
+> 本文「framework / domain / kits」的职责边界继续有效；资产解析层收敛为 4 层：
+> **dia 内核（机制 + 通用内置资产） < kit < persona 多层栈（domain < personal） < project**；
+> 门禁/红线不按这条链比大小（按 R/G/P 授权模型计算）；个人改造强制验收（详见 layer-policy §2）。
 
 ---
 

@@ -11,8 +11,9 @@
 - **notify 传 `delivery=queue`**：opencode prompt 的 `delivery` 默认 `steer`（中途插话）；只入队必须显式传 `queue`，
   否则目标忙会被中途塞入、目标闲的 pending steer 又无法再 steer（只能人工 queue→steer 触发 wake）
 - **队列解冻修复**：入队未消费的 notify 在 promote 窗口内不再重发 `resume:false`（旧逻辑每 5min 重投、20min 刷爆
-  attempts，永远到不了 30min promote 窗口）；默认 promote 窗口 30min→5min、宽限 10min→2min；promote 后落
-  `promoted_at`、`wake_by=promote`，后续重投沿用 wake；显式 `--no-wake` 不参与自动 promote
+  attempts，永远到不了 30min promote 窗口）；默认 promote 窗口 30min→5min（唤醒类仍保留 10min 宽限等
+  exposed 扫描，避免重复投）；promote 后落 `promoted_at`、`wake_by=promote`，后续重投沿用 wake；
+  显式 `--no-wake` 不参与自动 promote；已入队 notify 不再被 attempts=3 提前判死
 - **msg-upkeep 定时任务修复**：`resolveOnPath("opencode")` 优先非软链真二进制并兜底 `~/.opencode/bin`，
   把 apiBin 目录前置进 job PATH，登记 cmd 与当前口径不一致会重装（原任务 PATH 缺 `~/.opencode/bin` →
   自 12-04 起每次重投都 E_API_SPAWN）；`api_delivery` / 投递日志记录 `delivery` 便于排查

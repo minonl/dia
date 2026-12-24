@@ -1738,9 +1738,11 @@ export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}
   const out: { id: string; session: string; channel: string; reason?: string }[] = [];
   const alive = new Set(listSessions().map((s) => s.session_id));
   // 队列接受 ≠ 被消费：`injected_at` 只代表「宿主收进了 inbox」（2026-12-04 实测：reply 入队 4 分钟后
-  // 才被用户输入顺带物化）。宽限窗口内别催；**只入队的 notify** 在 promote 窗口前不重发 resume:false
-  // （旧逻辑每 5min 重投一次、20min 就把 attempts 刷到 3 耗尽，永远到不了 30min 的 promote 窗口）。
-  const queueGraceMs = Math.max(0, Number(process.env.DIA_MSG_QUEUE_GRACE_MS ?? 2 * 60_000));
+  // 才被用户输入顺带物化）。两个窗口分开：
+  //  · 唤醒类已成功投递：给 queueGrace（默认 10min）等 exposed 扫描/收件人消费，避免 5min 一 upkeep 就重复投；
+  //  · 只入队 notify：promote 窗口（默认 5min）内不重发 resume:false（那是同一份排队副本，旧逻辑每 5min
+  //    重投一次、20min 就把 attempts 刷到 3 耗尽，永远到不了原 30min 的 promote 窗口）；超窗改强制唤醒一次。
+  const queueGraceMs = Math.max(0, Number(process.env.DIA_MSG_QUEUE_GRACE_MS ?? 10 * 60_000));
   const promoteAfterMs = Math.max(0, Number(process.env.DIA_MSG_PROMOTE_AFTER_MS ?? 5 * 60_000));
   const consumed = (m: MessageV2) => Boolean(m.delivered_at || m.exposed_at || m.acked_at);
   const queuedAgeMs = (m: MessageV2) => {
@@ -1753,9 +1755,9 @@ export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}
       if (m.wake === false) return true; // 显式 --no-wake：已入队就不再重复投，也不自动 promote
       const age = queuedAgeMs(m);
       if (Number.isFinite(age)) {
-        if (age < queueGraceMs) return true; // 刚入队，别催
         // 非唤醒消息已入队：窗口内不要重发 resume:false（宿主里已有副本，再投只会制造重复 + 耗 attempts）
-        if (!wakeDecisionFor(m).wake && !m.promoted_at && age < promoteAfterMs) return true;
+        if (!wakeDecisionFor(m).wake) return age < promoteAfterMs;
+        if (age < queueGraceMs) return true; // 唤醒类刚入队：等 exposed 扫描/消费，别重复投
       }
     }
     return false;
@@ -1773,7 +1775,9 @@ export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}
         exhaustMessage(sid, m, "ttl", ttlMs);
         continue;
       }
-      if (!wake && (m.attempts || 0) >= maxAttempts) {
+      // 已成功入队（injected_at）的 notify 不走 attempts 耗尽：后面按 promote 窗口唤醒，
+      // 否则「先失败两次、第三次才成功入队」的消息会在 promote 前被 attempts=3 判死。
+      if (!wake && !m.injected_at && (m.attempts || 0) >= maxAttempts) {
         exhaustMessage(sid, m, "attempts");
         continue;
       }

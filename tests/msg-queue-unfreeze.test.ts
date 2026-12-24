@@ -125,6 +125,36 @@ describe("入队 ≠ 消费（#队列冻结）", () => {
     expect(readMsg("ses_b", id).promoted_at).toBeUndefined();
   }, 20000);
 
+
+  test("question 入队 5 分钟未消费（等 exposed 扫描的宽限内）→ retry 不重复投", () => {
+    const sent = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "问", "--kind", "question"]);
+    const id = idOf(sent.stdout);
+    expect(lines().at(-1)).toContain('"resume":true');
+    const before = lines().length;
+    rewrite("ses_b", id, (m) => { m.injected_at = new Date(Date.now() - 5 * 60_000).toISOString(); });
+    const r = run(["msg", "retry"]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).not.toContain(id);
+    expect(lines().length).toBe(before);
+  }, 20000);
+
+  test("notify 先失败两次后成功入队（attempts=3）超窗 → promote 唤醒，不被 attempts 预算判死", () => {
+    const sent = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "三投才入队", "--kind", "notify"]);
+    const id = idOf(sent.stdout);
+    rewrite("ses_b", id, (m) => {
+      m.injected_at = new Date(Date.now() - 11 * 60_000).toISOString();
+      m.attempts = 3;
+    });
+    const r = run(["msg", "retry"]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(id);
+    const m = readMsg("ses_b", id);
+    expect(m.exhausted_at).toBeUndefined();
+    expect(m.promoted_at).toBeTruthy();
+    expect(m.api_delivery.resume).toBe(true);
+    expect(m.api_delivery.wake_by).toBe("promote");
+  }, 20000);
+
   test("刚入队（<宽限）不催：retry 不重投", () => {
     const sent = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "刚发", "--kind", "notify"]);
     const id = idOf(sent.stdout);

@@ -136,16 +136,18 @@ export function classifyApiResult(exit: number | null, stdout: string, stderr: s
 
 /**
  * 唤醒策略（按 kind）：发送方不需要知道 `--wake`，这里按「这条消息要不要对方马上动」决定。
- *   · question / handoff → 对方在等你回 → 立即唤醒（`resume:true`）
- *   · notify / reply     → 只是告知 → 只入队（`resume:false`，token 不涨）
+ *   · question / handoff / reply → 对方在等你回 / 接活 / 等答复 → 立即唤醒（`resume:true`）
+ *   · notify                     → 只是告知 → 只入队（`resume:false` + delivery=queue，token 不涨）
  * 未知 kind 一律按「不唤醒」处理（保守：宁可不烧 token）。
+ * 说明：reply 以前也归「只入队」，结果「A 发 question → B reply」时 A 空闲就永远收不到答复
+ * （2026-12-24 实测：worker 等放行，coordinator 的 reply 躺在宿主 inbox，只能人工 queue→steer 唤醒）。
  */
 export function wakeForKind(kind: string): boolean {
-  return kind === "question" || kind === "handoff";
+  return kind === "question" || kind === "handoff" || kind === "reply";
 }
 
-/** 唤醒决定的来源：显式覆盖 / `--requires-reply` / kind 规则（按优先级）。 */
-export type WakeBy = "override" | "requires-reply" | "kind";
+/** 唤醒决定的来源：显式覆盖 / `--requires-reply` / kind 规则 / 队列解冻 promote（按优先级）。 */
+export type WakeBy = "override" | "requires-reply" | "kind" | "promote";
 
 export interface WakeDecision {
   /** 最终 `resume` */
@@ -159,8 +161,8 @@ export interface WakeDecision {
  *   · `--wake` / `--no-wake` → override（`--no-wake` 可压过 requires-reply）
  *   · `requires_reply:true`（且 kind 本身不唤醒）→ 唤醒，但**保留原 kind**，来源记 `requires-reply`
  *     （用户心智：我要求对方回复，就该叫醒对方；不偷偷把 notify 改成 question）
- *   · question / handoff → kind 规则唤醒；notify / reply → 只入队
- * 注意：`dia msg reply` 建的是 `kind=reply, requires_reply=false`，所以普通回复不会被唤醒。
+ *   · question / handoff / reply → kind 规则唤醒；notify → 只入队
+ * 注意：`dia msg reply` 建的是 `kind=reply, requires_reply=false`，按 kind 规则仍会唤醒等待答复的一方。
  */
 export function decideWake(kind: string, opts: { override?: boolean; requiresReply?: boolean } = {}): WakeDecision {
   if (typeof opts.override === "boolean") return { wake: opts.override, by: "override" };
@@ -182,6 +184,8 @@ export interface DeliverResult {
   code?: ApiFailureCode;
   /** 实际发出的 resume 值（便于日志/回执） */
   resume?: boolean;
+  /** 实际发出的 delivery（steer=可中途插话；queue=做完当前工作再投，不打断） */
+  delivery?: "steer" | "queue";
   message_id?: string;
   duration_ms?: number;
   /** 指针文本的字节数（不含正文，仅用于观测） */
@@ -194,6 +198,10 @@ export function deliverViaApi(msg: PointerSource, opts: DeliverOptions = {}): De
   if (!SES_RE.test(sid)) return { ok: false, code: "E_API_NO_SESSION" };
   const env = opts.env ?? process.env;
   const wake = !!opts.wake;
+  // 只入队时必须显式 delivery=queue：opencode prompt 的 delivery 默认是 steer，
+  // 不传的话「resume:false 只入队」在宿主里其实是 pending steer —— 目标忙会被中途塞入，
+  // 目标闲又不会自己跑（且 UI 无法再次 steer，只能先 queue 再 steer 才触发 wake）。
+  const delivery: "steer" | "queue" = wake ? "steer" : "queue";
   const bin = opts.bin || env.DIA_MSG_API_BIN || "opencode";
   const rawTimeout = opts.timeoutMs ?? Number(env.DIA_MSG_API_TIMEOUT_MS || 8000);
   const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 8000;
@@ -203,11 +211,11 @@ export function deliverViaApi(msg: PointerSource, opts: DeliverOptions = {}): De
   try {
     res = spawnSync(
       bin,
-      ["api", "POST", `/api/session/${sid}/prompt`, "-H", "content-type: application/json", "-d", JSON.stringify({ text, resume: wake })],
+      ["api", "POST", `/api/session/${sid}/prompt`, "-H", "content-type: application/json", "-d", JSON.stringify({ text, resume: wake, delivery })],
       { encoding: "utf8", timeout: timeoutMs, env: env as Record<string, string>, maxBuffer: 4 * 1024 * 1024 },
     );
   } catch {
-    return { ok: false, code: "E_API_SPAWN", resume: wake, duration_ms: Date.now() - started, text_bytes: bytes(text) };
+    return { ok: false, code: "E_API_SPAWN", resume: wake, delivery, duration_ms: Date.now() - started, text_bytes: bytes(text) };
   }
   const err = res.error as (NodeJS.ErrnoException & { code?: string }) | undefined;
   const timedOut = err?.code === "ETIMEDOUT" || (!!err && res.signal === "SIGTERM");
@@ -217,6 +225,7 @@ export function deliverViaApi(msg: PointerSource, opts: DeliverOptions = {}): De
   return {
     ...verdict,
     resume: wake,
+    delivery,
     duration_ms: Date.now() - started,
     text_bytes: bytes(text),
   };

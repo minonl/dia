@@ -89,8 +89,18 @@ describe("kind 闸门：唤醒判断在选通道之前", () => {
     expect(ev).toContain('"event":"inject.skipped"');
     expect(ev).toContain('"skip_reason":"kind"');
     expect(ev).toContain('"transport":"tmux"');
-    // 且真的只入队（fake bin 收到 resume:false）
+    // 且真的只入队（fake bin 收到 resume:false + delivery:queue）
     expect(apiCalls().at(-1)).toContain('"resume":false');
+    expect(apiCalls().at(-1)).toContain('"delivery":"queue"');
+  });
+
+  test("有 pane + kind=reply → 走 tmux（答完问题要唤醒等待方）", () => {
+    session("ses_b", { host: "opencode", pane: "%1", pane_pid: "123", pane_start: "1", pane_cwd: "/tmp" });
+    const r = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s", "--kind", "reply"],
+      { FAKE_TMUX_SCENARIO: "idle" });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("notified=tmux");
+    expect(tmuxCalls()).toContain("paste-buffer");
   });
 
   test("有 pane + kind=question → 仍注入，notified=tmux", () => {

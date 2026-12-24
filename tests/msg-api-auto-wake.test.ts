@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 
-// 唤醒策略按 kind 自动（用户无感）：question/handoff → resume:true；notify/reply → resume:false。
+// 唤醒策略按 kind 自动（用户无感）：question/handoff/reply → resume:true；notify → resume:false + delivery=queue。
 // 全部走 tests/fixtures/fake-opencode-api.sh，零联网；断言 fake bin 的 transcript（防「说排队其实唤醒了」）。
 const cli = join(import.meta.dir, "..", "packages", "cli", "src", "index.ts");
 const fakeBin = join(import.meta.dir, "fixtures", "fake-opencode-api.sh");
@@ -81,9 +81,11 @@ describe("唤醒按 kind 自动（用户无感）", () => {
     const m = inboxMsg(id);
     expect(m.wake).toBeUndefined();                  // 自动：不往消息里塞覆盖
     expect(m.api_delivery.resume).toBe(true);
+    expect(m.api_delivery.delivery).toBe("steer");
     expect(m.api_delivery.wake_by).toBe("kind");
     const call = lines().at(-1)!;
     expect(call).toContain('"resume":true');
+    expect(call).toContain('"delivery":"steer"');
     expect(call).not.toContain(SENTINEL);            // 正文永不下发
     // 可读投递日志 + 按天 JSONL
     expect(readFileSync(deliverLog(id), "utf8")).toContain("resume=true(kind)");
@@ -98,21 +100,28 @@ describe("唤醒按 kind 自动（用户无感）", () => {
     expect(inboxMsg(idOf(r.stdout)).api_delivery.resume).toBe(true);
   });
 
-  test("notify + 空闲 → resume:false，notified=opencode-api(queued)，且 transcript 确为 false", () => {
+  test("notify + 空闲 → resume:false + delivery:queue，notified=opencode-api(queued)，且 transcript 确为 false", () => {
     const r = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s", "--kind", "notify"]);
     expect(r.stdout).toContain("notified=opencode-api(queued)");
     const m = inboxMsg(idOf(r.stdout));
     expect(m.api_delivery.resume).toBe(false);
+    expect(m.api_delivery.delivery).toBe("queue");
     expect(m.api_delivery.wake_by).toBe("kind");
     expect(lines().at(-1)).toContain('"resume":false');
-    expect(readFileSync(deliverLog(m.id), "utf8")).toContain("resume=false(kind)");
+    expect(lines().at(-1)).toContain('"delivery":"queue"');
+    expect(readFileSync(deliverLog(m.id), "utf8")).toContain("resume=false(kind) delivery=queue");
   });
 
-  test("reply + 空闲 → resume:false（回复本身不该再唤醒对方）", () => {
-    // reply 走 send --kind reply（独立用例：reply 也是「只入队」）
+  test("reply + 空闲 → resume:true + delivery:steer（答完问题要让等待方继续）", () => {
+    // reply 是答复对方的问题：等答复的一方可能已空闲，必须唤醒继续动作
     const r = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s", "--kind", "reply"]);
-    expect(r.stdout).toContain("notified=opencode-api(queued)");
-    expect(lines().at(-1)).toContain('"resume":false');
+    expect(r.stdout).toContain("notified=opencode-api(woken)");
+    const m = inboxMsg(idOf(r.stdout));
+    expect(m.api_delivery.resume).toBe(true);
+    expect(m.api_delivery.delivery).toBe("steer");
+    expect(m.api_delivery.wake_by).toBe("kind");
+    expect(lines().at(-1)).toContain('"resume":true');
+    expect(lines().at(-1)).toContain('"delivery":"steer"');
   });
 });
 
@@ -205,17 +214,19 @@ describe("--requires-reply 隐含唤醒（保留原 kind）", () => {
     expect(r.stdout).toContain("notified=opencode-api(queued)");
     const m = inboxMsg(idOf(r.stdout));
     expect(m.api_delivery.resume).toBe(false);
+    expect(m.api_delivery.delivery).toBe("queue");
     expect(m.api_delivery.wake_by).toBe("override");
     expect(lines().at(-1)).toContain('"resume":false');
+    expect(lines().at(-1)).toContain('"delivery":"queue"');
   });
 
   test("reply + --requires-reply → woken（显式要求回复）", () => {
     const r = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "s", "--kind", "reply", "--requires-reply"]);
     expect(r.stdout).toContain("notified=opencode-api(woken)");
-    expect(inboxMsg(idOf(r.stdout)).api_delivery.wake_by).toBe("requires-reply");
+    expect(inboxMsg(idOf(r.stdout)).api_delivery.wake_by).toBe("kind");
   });
 
-  test("普通 dia msg reply 仍是 queued（requires_reply=false，不唤醒对方）", () => {
+  test("普通 dia msg reply 也会唤醒等待方（requires_reply=false，但 kind=reply 属唤醒类）", () => {
     const q = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "q", "--kind", "question"]);
     const qid = idOf(q.stdout);
     const rep = run(["msg", "reply", qid, "--body", "收到", "--session", "ses_b"]);
@@ -224,9 +235,10 @@ describe("--requires-reply 隐含唤醒（保留原 kind）", () => {
     const m = JSON.parse(readFileSync(join(root, "collab", "inbox", "ses_s", `${replyId}.json`), "utf8"));
     expect(m.kind).toBe("reply");
     expect(m.requires_reply).toBe(false);
-    expect(m.api_delivery.resume).toBe(false);
+    expect(m.api_delivery.resume).toBe(true);
+    expect(m.api_delivery.delivery).toBe("steer");
     expect(m.api_delivery.wake_by).toBe("kind");
-    expect(lines().at(-1)).toContain('"resume":false');
+    expect(lines().at(-1)).toContain('"resume":true');
   });
 });
 

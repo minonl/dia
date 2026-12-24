@@ -102,10 +102,12 @@ export interface MessageV2 {
   notify?: { channel: "tmux" | "webhook" | "acp" | "opencode-api" | "mailbox-only"; reason?: string };
   /** opencode-api 成功入队的时间（**仅可观测**；去重靠 `injected_at`，不靠这个字段） */
   api_queued_at?: string;
-  /** api 投递元信息：resume=false 只入队、不唤醒，token 不涨；wake_by 说明 resume 来自 kind / requires-reply / 显式覆盖 */
-  api_delivery?: { resume: boolean; at: string; message_id?: string; duration_ms?: number; wake_by?: WakeBy };
+  /** api 投递元信息：resume=false 只入队、不唤醒，token 不涨；wake_by 说明 resume 来自 kind / requires-reply / 显式覆盖 / promote */
+  api_delivery?: { resume: boolean; delivery?: "steer" | "queue"; at: string; message_id?: string; duration_ms?: number; wake_by?: WakeBy };
   /** 唤醒的**显式覆盖**：`--wake` 落 true / `--no-wake` 落 false；**缺省 = 按 kind 自动**（老消息无此键） */
   wake?: boolean;
+  /** 队列解冻：notify 入队超过窗口仍未消费 → 提升为唤醒一次；写后重投沿用 wake=true（wake_by=promote） */
+  promoted_at?: string;
   /** 投递尝试（P2：重投/复盘用） */
   attempts?: number;
   last_attempt_at?: string;
@@ -514,8 +516,9 @@ function recordAttempt(msg: MessageV2, attempt: number, errorCode?: string) {
  *  notify() 在**选通道之前**算一次，然后把 `wake` 传给每条通道：
  *  只有「靠提交/跑完整轮送达」的通道（tmux / ACP）需要它，opencode-api 自己也能按 kind 决定 resume，
  *  但两边必须同源，否则就会出现「tmux 烧 token、api 只入队」这种同一封信两种语义。 */
-export function wakeDecisionFor(msg: { kind: string; wake?: boolean; requires_reply?: boolean }): { wake: boolean; by: WakeBy } {
+export function wakeDecisionFor(msg: { kind: string; wake?: boolean; requires_reply?: boolean; promoted_at?: string }): { wake: boolean; by: WakeBy } {
   const override = typeof msg.wake === "boolean" ? msg.wake : undefined;
+  if (override === undefined && msg.promoted_at) return { wake: true, by: "promote" };
   return decideWake(msg.kind, { override, requiresReply: msg.requires_reply === true });
 }
 
@@ -691,7 +694,8 @@ function tryWebhook(msg: MessageV2, url: string): MessageV2 {
 
 /** 第 4 通道：opencode 后台 server 的 session prompt API（一次同步 spawn，100–300ms）。
  *  `resume` 由「显式覆盖 > `--requires-reply` > kind 规则」决定（`decideWake`）：
- *  question/handoff 唤醒，notify/reply 只入队；`--requires-reply` 也能唤醒但保留原 kind。
+ *  question/handoff/reply 唤醒，notify 只入队（delivery=queue，不中途打断）；`--requires-reply` 也能唤醒但保留原 kind。
+ *  入队超窗未消费时由 retryDue 自动 promote（`promoted_at` / wake_by=promote）。
  *  重投沿用原消息 kind / requires_reply，不因重试被降级成排队。
  *  失败（无 server / 404 / 409 / 超时 / 输出不可信）一律回退 mailbox-only 并记 `inject.failed(E_API_*)`，
  *  与 webhook 通道的行为一致：**绝不阻断 send**。 */
@@ -710,11 +714,11 @@ function tryOpencodeApi(msg: MessageV2, rec: SessionRecord, decision?: { wake: b
     if (hit && !hit.msg.legacy) {
       if (!hit.msg.injected_at) { hit.msg.injected_at = at; hit.msg.transport = "opencode-api"; }
       hit.msg.api_queued_at = at;
-      hit.msg.api_delivery = { resume: wake, at, message_id: r.message_id, duration_ms: r.duration_ms, wake_by: wakeBy };
+      hit.msg.api_delivery = { resume: wake, delivery: r.delivery, at, message_id: r.message_id, duration_ms: r.duration_ms, wake_by: wakeBy };
       writeAtomic(hit.path, JSON.stringify(hit.msg, null, 1) + "\n");
     }
     msg.api_queued_at = at;
-    msg.api_delivery = { resume: wake, at, message_id: r.message_id, duration_ms: r.duration_ms, wake_by: wakeBy };
+    msg.api_delivery = { resume: wake, delivery: r.delivery, at, message_id: r.message_id, duration_ms: r.duration_ms, wake_by: wakeBy };
     msg.notify = { channel: "opencode-api", reason: wake ? "woken" : "queued" };
     return msg;
   }
@@ -723,7 +727,7 @@ function tryOpencodeApi(msg: MessageV2, rec: SessionRecord, decision?: { wake: b
   recordAttempt(msg, attempt, code);
   msg.notify = { channel: "mailbox-only", reason: code };
   // 需要唤醒 + 对方忙：立刻起一个 detached 短重试（15s→30s→60s），别让人等 `dia job` 的 300s 粒度。
-  // notify/reply 忙时不拉任何进程（只告知的消息没有「尽快叫醒」的必要，保持安静）。
+  // notify（wake=false）忙时不拉任何进程（只告知的消息没有「尽快叫醒」的必要，保持安静）。
   if (code === "E_API_BUSY" && wake) spawnRetrySoon(msg);
   return msg;
 }
@@ -741,7 +745,8 @@ function logApiDelivery(
 ): void {
   const at = now();
   const resume = r.resume ?? wake;
-  const line = `${at} attempt=${attempt} transport=opencode-api resume=${resume}(${wakeBy})`
+  const delivery = r.delivery ?? (resume ? "steer" : "queue");
+  const line = `${at} attempt=${attempt} transport=opencode-api resume=${resume}(${wakeBy}) delivery=${delivery}`
     + ` ok=${r.ok}${r.code ? ` code=${r.code}` : ""}`
     + `${r.duration_ms !== undefined ? ` duration=${r.duration_ms}ms` : ""}`
     + `${r.text_bytes !== undefined ? ` text=${r.text_bytes}B` : ""}`;
@@ -756,7 +761,7 @@ function logApiDelivery(
     appendFileSync(join(dir, `deliver-${at.slice(0, 10).replace(/-/g, "")}.jsonl`), JSON.stringify({
       ts: at, msg_id: msg.id, to: msg.to.session_id, kind: msg.kind,
       channel: r.ok ? "opencode-api" : "mailbox-only", attempt,
-      resume, wake_by: wakeBy, ok: r.ok, code: r.code,
+      resume, delivery, wake_by: wakeBy, ok: r.ok, code: r.code,
       duration_ms: r.duration_ms, text_bytes: r.text_bytes,
     }) + "\n", { mode: 0o600 });
   } catch { /* 同上 */ }
@@ -766,7 +771,7 @@ function logApiDelivery(
 // 为什么有它：`E_API_BUSY` 之后只靠 `dia job`（300s 粒度）时，question/handoff 最坏要等数分钟才把人叫醒。
 // 形态照抄 startAcpNotify：detached 子进程 + 日志 `collab/deliver/api-retry-<id>.log`；
 // 单条消息一把锁 `collab/deliver/retry-<id>.lock`（防 dia job 与 send 同时拉起两份）。
-// **只对需要唤醒的消息生效**（notify/reply 忙时保持安静，不拉任何进程）。
+// **只对需要唤醒的消息生效**（notify 忙时保持安静，不拉任何进程）。
 
 function retryLockPath(id: string): string { return join(root(), "deliver", `retry-${id}.lock`); }
 
@@ -1109,11 +1114,10 @@ export function status(id: string): MessageStatus {
     timeline.push({ ts: e.ts, step: STEP_OF[e.event] ?? e.event, ...(detail ? { detail } : {}) });
   }
   const lastInject = [...evs].reverse().find((e) => !!e.transport);
-  const override = typeof m.wake === "boolean" ? m.wake : undefined;
   // 唤醒决定只在「api 通道真的尝试过」时才有意义：mailbox-only / tmux 消息显示 `-`，
   // 否则会被误读成「按 kind 决定不唤醒」。
   const apiTried = !!m.api_delivery || evs.some((e) => e.transport === "opencode-api");
-  const d = decideWake(m.kind, { override, requiresReply: m.requires_reply === true });
+  const d = wakeDecisionFor(m);
   return {
     id: m.id,
     state: m.state,
@@ -1718,10 +1722,13 @@ function exhaustMessage(sid: string, m: MessageV2, reason: "attempts" | "ttl", t
 }
 
 /** 到期重投。
- *  · **需要唤醒**的消息（question/handoff/`--requires-reply`/`--wake`）：上限按**时间**（TTL，默认 4h），
+ *  · **需要唤醒**的消息（question/handoff/reply/`--requires-reply`/`--wake`）：上限按**时间**（TTL，默认 4h），
  *    不再受 `attempts>=3` 约束 —— 否则「接收方忙几轮」就把急消息永久躺死（P1）；
  *    未送达但已被升级（state=escalated）的也继续投：升级只是催人，不代表送达。
- *  · 其他 kind：维持 `attempts<max` 的预算口径，用尽后写 `inject.exhausted`（不再静默跳过）。
+ *  · **只入队（notify）**：入队 ≠ 被消费。宽限后若仍未消费，不重发 resume:false（那是同一份排队副本，
+ *    只会把 attempts 刷爆）；等到 promote 窗口（默认 5min）强制唤醒一次（`resume:true` + delivery=steer），
+ *    写 `promoted_at` 后续重投沿用 wake（wake_by=promote）。`--no-wake` 显式压过的消息不自动 promote。
+ *    真正投不出去（E_API_*）仍维持 `attempts<max` 的次数预算，用尽后写 `inject.exhausted`。
  *  · 正文只在「目标会话根本不存在」时才判死（undeliverable）；有记录就留着，人工还能 deliver。
  *  · 投递前拿 `deliver-<id>.lock`（与 short-retry 共用），拿不到就跳过（P2：不双投）。 */
 export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}): { id: string; session: string; channel: string; reason?: string }[] {
@@ -1731,15 +1738,25 @@ export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}
   const out: { id: string; session: string; channel: string; reason?: string }[] = [];
   const alive = new Set(listSessions().map((s) => s.session_id));
   // 队列接受 ≠ 被消费：`injected_at` 只代表「宿主收进了 inbox」（2026-12-04 实测：reply 入队 4 分钟后
-  // 才被用户输入顺带物化）。给宿主一个宽限窗口；超窗仍未消费 → 重投，并在 promote 窗口后强制唤醒一次。
-  const queueGraceMs = Math.max(0, Number(process.env.DIA_MSG_QUEUE_GRACE_MS ?? 10 * 60_000));
-  const promoteAfterMs = Math.max(0, Number(process.env.DIA_MSG_PROMOTE_AFTER_MS ?? 30 * 60_000));
+  // 才被用户输入顺带物化）。宽限窗口内别催；**只入队的 notify** 在 promote 窗口前不重发 resume:false
+  // （旧逻辑每 5min 重投一次、20min 就把 attempts 刷到 3 耗尽，永远到不了 30min 的 promote 窗口）。
+  const queueGraceMs = Math.max(0, Number(process.env.DIA_MSG_QUEUE_GRACE_MS ?? 2 * 60_000));
+  const promoteAfterMs = Math.max(0, Number(process.env.DIA_MSG_PROMOTE_AFTER_MS ?? 5 * 60_000));
   const consumed = (m: MessageV2) => Boolean(m.delivered_at || m.exposed_at || m.acked_at);
+  const queuedAgeMs = (m: MessageV2) => {
+    const at = m.injected_at ? Date.parse(m.injected_at) : NaN;
+    return Number.isFinite(at) ? nowMs - at : NaN;
+  };
   const skipBurned = (m: MessageV2) => {
     if (m.legacy || m.burned_at || m.exhausted_at || consumed(m)) return true;
     if (m.injected_at) {
-      const at = Date.parse(m.injected_at);
-      if (Number.isFinite(at) && nowMs - at < queueGraceMs) return true; // 刚入队，别催
+      if (m.wake === false) return true; // 显式 --no-wake：已入队就不再重复投，也不自动 promote
+      const age = queuedAgeMs(m);
+      if (Number.isFinite(age)) {
+        if (age < queueGraceMs) return true; // 刚入队，别催
+        // 非唤醒消息已入队：窗口内不要重发 resume:false（宿主里已有副本，再投只会制造重复 + 耗 attempts）
+        if (!wakeDecisionFor(m).wake && !m.promoted_at && age < promoteAfterMs) return true;
+      }
     }
     return false;
   };
@@ -1765,16 +1782,22 @@ export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}
       // 与 short-retry 的互斥放在**真正投递**这一步（delivery claim），而不是「谁在排队」：
       // 用 retry 锁跳过会让 job 被一个正在 sleep 的 short-retry 饿死（最长 120s），
       // 急消息就又躺死了（P1）。claim 是 O_EXCL 的，拿不到就跳过，两次投递不可能同时发生。
-      // 入队超过 promote 窗口仍未被消费 → 这次强制唤醒（否则 reply/notify 只会再排一次队，永远不动）
-      const queuedAge = m.injected_at ? nowMs - Date.parse(m.injected_at) : NaN;
+      // 入队超过 promote 窗口仍未被消费 → 强制唤醒一次（否则 notify 只入队，目标空闲时永远不动）
+      const queuedAge = queuedAgeMs(m);
       const promote =
         !wake &&
+        m.wake !== false &&                       // 显式 --no-wake：尊重「别叫醒」
         promoteAfterMs > 0 &&
         Number.isFinite(queuedAge) &&
         queuedAge >= promoteAfterMs &&
-        (m.attempts || 0) < 2;
-      const target = promote ? ({ ...m, wake: true } as MessageV2) : m;
-      if (promote) appendRetryLog(m.id, "retry promote wake=true（入队后长期未被消费）");
+        !m.promoted_at;
+      let target = m;
+      if (promote) {
+        const at = now();
+        mutate(sid, m.id, (x) => { x.promoted_at = at; });
+        target = { ...m, promoted_at: at } as MessageV2;
+        appendRetryLog(m.id, `retry promote wake=true（入队 ${Math.round(queuedAge / 1000)}s 未被消费）`);
+      }
       const claimed = withDeliveryClaim(m.id, () => notify(target));
       if (!claimed.ok) { appendRetryLog(m.id, "retry skipped reason=delivery-claim（另一条投递路径正在投）"); continue; }
       out.push({ id: m.id, session: sid, channel: claimed.value.notify?.channel || "mailbox-only", reason: claimed.value.notify?.reason });

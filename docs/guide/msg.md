@@ -39,13 +39,14 @@ commands:
 |---|---|---|
 | `question` | **立即唤醒**（`resume:true`） | 对方在等你回话，值得烧一轮 token |
 | `handoff` | **立即唤醒**（`resume:true`） | 交接，对方要接手动作 |
-| `notify` | 只入队（`resume:false`） | 只是告知，等对方下次开工自己读；⚠️ **它可能与你自己的下一条输入同批出现**（实测：入队 4 分钟后被同一 turn 带进来，见 #300），所以它不保证「不打扰」 |
-| `reply` | 只入队（`resume:false`） | 普通回复不打断对方 |
+| `reply` | **立即唤醒**（`resume:true`） | 答复对方的问题/请求：等答复的一方要接着动作（不想唤醒用 `--no-wake`） |
+| `notify` | 只入队（`resume:false` + `delivery:queue`） | 只是告知，等对方下次开工自己读；⚠️ **可能与你自己的下一条输入同批出现**（实测：入队 4 分钟后被同一 turn 带进来，见 #300）；入队超过 `DIA_MSG_PROMOTE_AFTER_MS`（默认 5 分钟）仍未消费 → 自动强制唤醒一次（`wake_by=promote`），不会永久躺着 |
 
 补充规则（优先级：**显式覆盖 > `--requires-reply` > kind**）：
 
 - `--requires-reply` → **隐含唤醒**，但 **kind 不变**（不会把 `notify` 偷偷改成 `question`），来源记 `requires-reply`；
-- `--wake` / `--no-wake` → 只对这一条消息的显式覆盖（随消息持久化，重投沿用；`--no-wake` 能压过 `requires-reply`）；
+- `--wake` / `--no-wake` → 只对这一条消息的显式覆盖（随消息持久化，重投沿用；`--no-wake` 能压过 `requires-reply`，也不参与自动 promote）；
+- 解冻 promote → `notify` 入队超窗仍未消费时自动 `resume:true` 一次，来源记 `promote`；
 - 未知 kind 按「不唤醒」处理（保守：宁可不烧 token）。
 
 ⚠️ **行为变化**：唤醒判断现在发生在**选通道之前**，对**所有通道**生效。tmux 与 ACP 都只能靠
@@ -53,21 +54,26 @@ commands:
 只走 `webhook → opencode-api(resume:false) → mailbox`。跳过会留事件 `inject.skipped`（`skip_reason=kind`），
 `notified=` 里显示的是真正走成的通道（如 `opencode-api(queued)`）——**有 pane 却没走 tmux 不是通道坏了**。
 
-**结论：急事用 `question`（或 `handoff`），不要用 `notify` 指望对方马上看到。**
+**结论：急事用 `question`（或 `handoff`），不要用 `notify` 指望对方马上看到；答对方问题时用 `dia msg reply`（会唤醒等待方）。**
+
+`notify` 走 opencode-api 时显式传 `delivery:queue`（不传的话宿主默认 steering，会在对方干活中途插进去）；
+`resume:false + queue` 才是真正的「只入队、不打断」。
 
 ## 4. 对方忙的时候会怎样（排队 + 退避）
 
 - 目标会话正在跑（409 / `time.busy`）→ 消息**入队**，记 `E_API_BUSY` + `next_retry_at`；
-- **需要唤醒**的消息（`question` / `handoff` / `--requires-reply` / `--wake`）：重投上限按**时间**（TTL，默认 4h），
+- **需要唤醒**的消息（`question` / `handoff` / `reply` / `--requires-reply` / `--wake` / 已 promote）：重投上限按**时间**（TTL，默认 4h），
   **不**受 `attempts` 次数限制 —— 接收方忙几轮不会让急消息永久躺死；退避封顶 600s；
-- `notify` / `reply`：维持 `attempts < 3` 的次数预算（只告知的消息不值得无限重投）；
+- `notify`（只入队）：已入队后在 promote 窗口内**不重发** `resume:false`（避免重复排队 + 刷爆 attempts）；
+  超过 `DIA_MSG_PROMOTE_AFTER_MS`（默认 5min）仍未消费 → 强制唤醒一次并落 `promoted_at`；真正投递失败（`E_API_*`）维持 `attempts < 3` 预算；
 - 忙时的快车道：detached 短重试 `dia msg retry-soon <id>`（15s → 30s → 60s、±20% jitter、最多 3 轮、TTL 120s）；
   它和 `dia job` 共用一把 `deliver-<id>.lock`，**同一条消息只会被投一次**（不会 2 次 verified / 烧两份 token）；
 - **放弃要可见**：TTL 或次数预算用尽 → 事件 `inject.exhausted`（`attempts` / `last_error` / `ttl_ms`）+
   `dia msg status` 显示 `exhausted=1(ttl|attempts)` + 给发送方发一条「未送达」回执（`kind=notify`）；
 - **未送达的消息不焚正文**：超时升级只把状态标 `escalated`，正文保留（已送达过的仍按原逻辑焚），
   随时可以人工抢救 `dia msg deliver <ses_id> <id> --transport opencode-api --wake`；
-- 入队 ≠ 丢：消息已在对方 inbox，对方开工（或你 `dia msg deliver` 显式重投）就能读到。
+- 入队 ≠ 丢：消息已在对方 inbox，对方开工（或你 `dia msg deliver` 显式重投）就能读到；
+  `notify` 若目标会话空闲、又不巧还没到 promote 窗口，可手动 `dia msg deliver <ses> <id> --wake` 立刻唤醒。
 
 ## 5. 通道顺序：为什么本机曾经全是 mailbox-only
 
@@ -106,8 +112,8 @@ dia collab status                # dia-msg kit 是否启用、观察器定时是
 ## 7. 何时该做什么
 
 - 需要对方**现在**处理 → `--kind question`（或 `--requires-reply`），正文写清「需要什么、截止、回给谁」；
-- 只是同步 → `--kind notify`，别期望对方立刻回；
-- 交接动作 → `--kind handoff`；只是应答 → 默认 `reply`（不打断对方）；
+- 只是同步 → `--kind notify`，别期望对方立刻回（最迟 promote 窗口后自动唤醒）；
+- 交接动作 → `--kind handoff`；应答别人的问题 → `dia msg reply`（会唤醒等待方；不想唤醒加 `--no-wake`）；
 - thread 满 3 次往返后 `dia msg reply` 会**明确拒绝**（`exit 2` + 中文指引，不会假装成功）：
   新开线程或转人工；确实要接着聊就加 `--new-thread`，它会自动新开一个线程
   （subject 前缀 `续 <原 thread id>`，`refs.continued_from` 指回原 thread，`dia msg status` 里能看到续接关系）；

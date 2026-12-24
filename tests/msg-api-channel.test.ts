@@ -83,6 +83,7 @@ describe("opencode-api 通道", () => {
     expect(call).toContain("id=m-");
     expect(call).toContain("dia msg show");
     expect(call).toContain('"resume":false');
+    expect(call).toContain('"delivery":"queue"');
     // 正文永不下发
     expect(call).not.toContain(SENTINEL);
   });

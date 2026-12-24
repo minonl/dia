@@ -17,6 +17,7 @@
   "agent": "dabo-builder",
   "prompt_sha": "0000000000000000000000000000000000000000000000000000000000000000",
   "prompt_chars": 640,
+  "prompt_tokens_est": 160,
   "session_id": "ses_example",
   "tokens": {
     "input": 0,
@@ -32,6 +33,10 @@
   "accept_rc": 0,
   "error": null,
   "output_parse_errors": 0,
+  "order_mode": "seeded_shuffle",
+  "order_seed": 20261224,
+  "plan_index": 0,
+  "plan_size": 24,
   "placebo": null,
   "isolation": {
     "tmp_dir": "<os.tmpdir()>/pe-XXXXXX",

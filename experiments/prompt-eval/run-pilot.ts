@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { spawnSync } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import {
   chmodSync,
   copyFileSync,
@@ -16,6 +16,13 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  estimateTokens,
+  parseOutputMeta,
+  redact,
+  seededShuffle,
+  sha256,
+} from "./eval-lib.ts";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_CONFIG = join(SCRIPT_DIR, "pilot.config.json");
@@ -32,13 +39,19 @@ interface BundleInfo {
   id: string;
   version: string | null;
   hash: string;
-  entries: Array<{ id: string; text: string; version?: string | null }>;
+  entries: Array<{ id: string; text: string; detail?: string | null; version?: string | null }>;
 }
 
 interface PlaceboInfo {
   text: string;
+  targetArm: string;
+  targetBundleId: string;
+  conciseChars: number;
+  conciseTokensEst: number;
   targetChars: number;
+  targetTokensEst: number;
   actualChars: number;
+  actualTokensEst: number;
   deltaChars: number;
   toleranceChars: number;
   withinTolerance: boolean;
@@ -46,21 +59,12 @@ interface PlaceboInfo {
   sourceFile: string;
   regenerated: boolean;
   policy: string;
+  charsPerToken: number;
 }
 
-function sha256(text: string): string {
-  return createHash("sha256").update(text).digest("hex");
-}
-
-function redact(text: string): string {
-  let out = text;
-  out = out.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[REDACTED]");
-  out = out.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/g, "[REDACTED_KEY]");
-  out = out.replace(
-    /\b([A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD)[A-Z0-9_]*)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s"',}]+)/gi,
-    (_m, name: string, sep: string) => `${name}${sep}[REDACTED]`,
-  );
-  return out;
+interface OrderInfo {
+  mode: "sequential" | "seeded_shuffle";
+  seed: number | null;
 }
 
 function parseArgs(argv: string[]): CliArgs {
@@ -134,16 +138,55 @@ function resolveBundle(registry: Json, bundleId: string): BundleInfo {
     const entry = byId.get(id);
     if (!entry) throw new Error(`bundle ${bundleId} 引用了不存在的条目: ${id}`);
     if (typeof entry.text !== "string") throw new Error(`条目 ${id} 缺少 text`);
-    return { id: entry.id as string, text: entry.text as string, version: entry.version ?? null };
+    const detail = typeof entry.detail === "string" && entry.detail.length > 0 ? entry.detail : null;
+    return {
+      id: entry.id as string,
+      text: entry.text as string,
+      detail,
+      version: entry.version ?? null,
+    };
   });
   const hash = sha256(
     JSON.stringify({
       id: bundle.id,
       version: bundle.version ?? null,
-      entries: entries.map((e) => ({ id: e.id, version: e.version ?? null, text: e.text })),
+      entries: entries.map((e) => ({
+        id: e.id,
+        version: e.version ?? null,
+        text: e.text,
+        detail: e.detail ?? null,
+      })),
     }),
   );
   return { id: bundle.id, version: bundle.version ?? null, hash, entries };
+}
+
+function formatBundleEntries(bundle: BundleInfo, cfg: Json): string {
+  const entrySep = cfg.prompt_assembly?.entry_separator ?? "\n";
+  const detailSep = cfg.prompt_assembly?.entry_detail_separator ?? "\n";
+  return bundle.entries
+    .map((e) => (e.detail ? `${e.text}${detailSep}${e.detail}` : e.text))
+    .join(entrySep);
+}
+
+function parseOrder(cfg: Json): OrderInfo {
+  const o = cfg.order || {};
+  const mode = String(o.mode ?? "sequential");
+  if (mode === "sequential") return { mode: "sequential", seed: null };
+  if (mode === "seeded_shuffle") {
+    const seed = Number(o.seed);
+    if (!Number.isInteger(seed)) throw new Error(`order.seed 必须为整数: ${JSON.stringify(o.seed)}`);
+    return { mode: "seeded_shuffle", seed };
+  }
+  throw new Error(`未知 order.mode: ${mode}`);
+}
+
+function readCharsPerToken(cfg: Json): number {
+  const cpt = Number(cfg.tokens_est?.chars_per_token);
+  if (!Number.isFinite(cpt) || cpt <= 0) {
+    throw new Error(`tokens_est.chars_per_token 必须为正数: ${JSON.stringify(cfg.tokens_est?.chars_per_token)}`);
+  }
+  return cpt;
 }
 
 function fitPlaceboText(raw: string, target: number): string {
@@ -153,76 +196,25 @@ function fitPlaceboText(raw: string, target: number): string {
   return raw.repeat(Math.ceil(target / raw.length)).slice(0, target);
 }
 
-function parseOutputMeta(stdout: string): {
-  sessionId: string | null;
-  tokens: Json;
-  toolCalls: number;
-  parseErrors: number;
-} {
-  let sessionId: string | null = null;
-  const toolIds = new Set<string>();
-  let toolCallsWithoutId = 0;
-  const acc = { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0 };
-  let tokenEvents = 0;
-  let parseErrors = 0;
-  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-
-  for (const line of stdout.split(/\r?\n/)) {
-    const raw = line.trim();
-    if (!raw) continue;
-    let obj: Json;
-    try {
-      obj = JSON.parse(raw);
-    } catch {
-      parseErrors++;
-      continue;
-    }
-    if (!obj || typeof obj !== "object") continue;
-    const part = obj.part && typeof obj.part === "object" ? obj.part : {};
-    const sid =
-      obj.sessionID ??
-      obj.session_id ??
-      part.sessionID ??
-      obj.properties?.sessionID ??
-      obj.info?.sessionID ??
-      null;
-    if (!sessionId && typeof sid === "string" && sid) sessionId = sid;
-
-    const isTool =
-      obj.type === "tool_use" ||
-      obj.type === "tool" ||
-      part.type === "tool" ||
-      part.type === "tool_use";
-    if (isTool) {
-      const id = part.id ?? part.partID ?? obj.id ?? null;
-      if (typeof id === "string" && id) toolIds.add(id);
-      else toolCallsWithoutId++;
-    }
-
-    const isFinish = obj.type === "step_finish" || part.type === "step-finish";
-    const tk = isFinish ? (part.tokens ?? obj.tokens ?? obj.properties?.tokens ?? null) : null;
-    if (tk && typeof tk === "object") {
-      tokenEvents++;
-      acc.input += num(tk.input);
-      acc.output += num(tk.output);
-      acc.reasoning += num(tk.reasoning);
-      acc.cacheRead += num(tk.cache?.read ?? tk.cache_read);
-      acc.cacheWrite += num(tk.cache?.write ?? tk.cache_write);
-    }
-  }
-
-  const tokens =
-    tokenEvents > 0
-      ? {
-          input: acc.input,
-          output: acc.output,
-          reasoning: acc.reasoning,
-          cache_read: acc.cacheRead,
-          cache_write: acc.cacheWrite,
-          total: acc.input + acc.output + acc.reasoning,
-        }
-      : null;
-  return { sessionId, tokens, toolCalls: toolIds.size + toolCallsWithoutId, parseErrors };
+function placeboEvidence(p: PlaceboInfo): Json {
+  return {
+    source_file: p.sourceFile,
+    target_arm: p.targetArm,
+    target_bundle_id: p.targetBundleId,
+    concise_chars: p.conciseChars,
+    concise_tokens_est: p.conciseTokensEst,
+    target_chars: p.targetChars,
+    target_tokens_est: p.targetTokensEst,
+    actual_chars: p.actualChars,
+    actual_tokens_est: p.actualTokensEst,
+    delta_chars: p.deltaChars,
+    tolerance_chars: p.toleranceChars,
+    within_tolerance: p.withinTolerance,
+    sha256: p.sha256,
+    regenerated: p.regenerated,
+    policy: p.policy,
+    chars_per_token: p.charsPerToken,
+  };
 }
 
 function preflightManifest(
@@ -230,6 +222,7 @@ function preflightManifest(
   configSha: string,
   runsDir: string,
   dryRun: boolean,
+  order: OrderInfo,
   placebo: PlaceboInfo,
   error: string,
 ): string {
@@ -256,6 +249,7 @@ function preflightManifest(
     agent: cfg.opencode?.agent ?? null,
     prompt_sha: null,
     prompt_chars: 0,
+    prompt_tokens_est: 0,
     session_id: null,
     tokens: null,
     elapsed_ms: 0,
@@ -263,16 +257,11 @@ function preflightManifest(
     exit_status: null,
     accept_rc: null,
     error,
-    placebo: {
-      source_file: cfg.placebo.text_file,
-      target_chars: placebo.targetChars,
-      actual_chars: placebo.actualChars,
-      delta_chars: placebo.deltaChars,
-      tolerance_chars: placebo.toleranceChars,
-      within_tolerance: placebo.withinTolerance,
-      sha256: placebo.sha256,
-      regenerated: placebo.regenerated,
-    },
+    order_mode: order.mode,
+    order_seed: order.seed,
+    plan_index: null,
+    plan_size: null,
+    placebo: placeboEvidence(placebo),
     isolation: null,
     artifacts: { manifest: "manifest.json" },
     config_sha: configSha,
@@ -293,6 +282,8 @@ async function main(): Promise<number> {
   const fixturesDir = resolveFrom(configDir, cfg.paths.fixtures_dir);
   const runsDir = resolveFrom(configDir, cfg.paths.runs_dir);
   const registry: Json = JSON.parse(readFileSync(registryPath, "utf8"));
+  const order = parseOrder(cfg);
+  const charsPerToken = readCharsPerToken(cfg);
 
   const activeFixtures = (cfg.fixtures || []).filter((f: Json) => f.status === "active");
   if (!activeFixtures.length) throw new Error("配置中没有 status=active 的 fixture");
@@ -316,29 +307,28 @@ async function main(): Promise<number> {
     armConfigs[armName] = cfg.arms[armName];
   }
 
-  // 解析所有 bundle 臂（placebo 目标长度也依赖 concise 的条目长度）
+  // 解析所有 bundle 臂（placebo 目标长度依赖配置指定的 target_arm，通常是 concise）
   const bundlesByArm: Record<string, BundleInfo> = {};
-  let conciseAddedForTarget: string | null = null;
+  const bundleTextByArm: Record<string, string> = {};
   for (const armName of cfg.arm_order || Object.keys(cfg.arms || {})) {
     const armCfg = cfg.arms?.[armName];
     if (armCfg?.type !== "task_plus_bundle") continue;
     if (!armCfg.bundle_id) throw new Error(`arm ${armName} 缺少 bundle_id`);
     const bundle = resolveBundle(registry, armCfg.bundle_id);
     bundlesByArm[armName] = bundle;
-    if (conciseAddedForTarget === null) {
-      conciseAddedForTarget = bundle.entries
-        .map((e) => e.text)
-        .join(cfg.prompt_assembly?.entry_separator ?? "\n");
-    }
+    bundleTextByArm[armName] = formatBundleEntries(bundle, cfg);
   }
 
   const needPlacebo = selectedArms.some((a) => armConfigs[a].type === "task_plus_placebo");
   let placebo: PlaceboInfo | null = null;
   if (needPlacebo) {
-    if (conciseAddedForTarget === null) {
-      throw new Error("placebo 需要至少一个 task_plus_bundle arm 作为长度目标");
-    }
     const pcfg = cfg.placebo || {};
+    const targetArm = String(pcfg.target_arm ?? Object.keys(bundleTextByArm)[0] ?? "");
+    const targetBundle = bundlesByArm[targetArm];
+    const conciseAddedForTarget = bundleTextByArm[targetArm];
+    if (!targetArm || !targetBundle || conciseAddedForTarget === undefined) {
+      throw new Error(`placebo.target_arm 必须指向一个 task_plus_bundle arm: ${targetArm || "(未配置)"}`);
+    }
     if ((pcfg.match ?? "concise_added_chars") !== "concise_added_chars") {
       throw new Error(`不支持的 placebo.match: ${pcfg.match}`);
     }
@@ -363,8 +353,14 @@ async function main(): Promise<number> {
     const within = Math.abs(actual - target) <= tolerance;
     placebo = {
       text,
+      targetArm,
+      targetBundleId: targetBundle.id,
+      conciseChars: conciseAddedForTarget.length,
+      conciseTokensEst: estimateTokens(conciseAddedForTarget, charsPerToken),
       targetChars: target,
+      targetTokensEst: Math.ceil(target / charsPerToken),
       actualChars: actual,
+      actualTokensEst: estimateTokens(text, charsPerToken),
       deltaChars: actual - target,
       toleranceChars: tolerance,
       withinTolerance: within,
@@ -372,11 +368,12 @@ async function main(): Promise<number> {
       sourceFile: pcfg.text_file,
       regenerated,
       policy,
+      charsPerToken,
     };
     if (!within) {
       const err = `E_PLACEBO_LENGTH: actual=${actual} target=${target} tolerance=${tolerance} policy=${policy}`;
       if (policy === "fail") {
-        const dir = preflightManifest(cfg, configSha, runsDir, args.dryRun, placebo, err);
+        const dir = preflightManifest(cfg, configSha, runsDir, args.dryRun, order, placebo, err);
         console.error(`${err}（已写失败 manifest: ${dir}/manifest.json）`);
         return 1;
       }
@@ -386,14 +383,18 @@ async function main(): Promise<number> {
   }
 
   const taskSep = cfg.prompt_assembly?.task_body_separator ?? "\n\n";
-  const entrySep = cfg.prompt_assembly?.entry_separator ?? "\n";
 
-  const plan: Array<{ fixture: Json; arm: string; rep: number }> = [];
+  const basePlan: Array<{ fixture: Json; arm: string; rep: number }> = [];
   for (let rep = 1; rep <= repeats; rep++) {
     for (const arm of selectedArms) {
-      for (const fixture of fixtures) plan.push({ fixture, arm, rep });
+      for (const fixture of fixtures) basePlan.push({ fixture, arm, rep });
     }
   }
+  const orderedPlan =
+    order.mode === "seeded_shuffle" && order.seed !== null
+      ? seededShuffle(basePlan, order.seed)
+      : basePlan;
+  const plan = orderedPlan.map((item, planIndex) => ({ ...item, planIndex }));
 
   const results: Json[] = [];
 
@@ -419,20 +420,11 @@ async function main(): Promise<number> {
     } else if (armCfg.type === "task_plus_bundle") {
       bundle = bundlesByArm[item.arm];
       if (!bundle) throw new Error(`arm ${item.arm} 未解析到 bundle`);
-      addedText = bundle.entries.map((e) => e.text).join(entrySep);
+      addedText = formatBundleEntries(bundle, cfg);
     } else if (armCfg.type === "task_plus_placebo") {
       if (!placebo) throw new Error("placebo arm 缺少 placebo 文本");
       addedText = placebo.text;
-      armPlacebo = {
-        source_file: placebo.sourceFile,
-        target_chars: placebo.targetChars,
-        actual_chars: placebo.actualChars,
-        delta_chars: placebo.deltaChars,
-        tolerance_chars: placebo.toleranceChars,
-        within_tolerance: placebo.withinTolerance,
-        sha256: placebo.sha256,
-        regenerated: placebo.regenerated,
-      };
+      armPlacebo = placeboEvidence(placebo);
     } else {
       throw new Error(`未知 arm type: ${armCfg.type}`);
     }
@@ -441,7 +433,7 @@ async function main(): Promise<number> {
 
     const ts = new Date().toISOString();
     const slug = ts.replace(/[-:.]/g, "");
-    const baseRunId = `${slug}-${fixture.id}-${item.arm}-r${item.rep}`;
+    const baseRunId = `${slug}-${fixture.id}-${item.arm}-r${item.rep}${order.mode === "seeded_shuffle" ? `-plan${item.planIndex}` : ""}`;
     const { dir: runDir, suffix } = uniqueDir(runsDir, baseRunId);
     const runId = `${baseRunId}-${suffix}`;
 
@@ -469,6 +461,7 @@ async function main(): Promise<number> {
       agent: cfg.opencode?.agent ?? null,
       prompt_sha: promptSha,
       prompt_chars: prompt.length,
+      prompt_tokens_est: estimateTokens(prompt, charsPerToken),
       session_id: null,
       tokens: null,
       elapsed_ms: 0,
@@ -477,6 +470,10 @@ async function main(): Promise<number> {
       accept_rc: null,
       error: null,
       output_parse_errors: 0,
+      order_mode: order.mode,
+      order_seed: order.seed,
+      plan_index: item.planIndex,
+      plan_size: plan.length,
       placebo: armPlacebo,
       isolation: null,
       artifacts: {

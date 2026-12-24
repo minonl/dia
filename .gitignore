@@ -6,3 +6,4 @@ __pycache__/
 *.db
 /llms-full.txt
 *.tgz
+experiments/prompt-eval/runs/

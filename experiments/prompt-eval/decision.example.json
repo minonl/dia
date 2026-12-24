@@ -1,0 +1,38 @@
+{
+  "id": "decision.example-0001",
+  "date": "2026-12-24",
+  "context": "样例：最小 pilot 骨架验证后，是否将某候选条目/bundle 升级为默认配置。当前仅为结构样例，未做真实决策。",
+  "options": [
+    {
+      "id": "keep-baseline",
+      "summary": "保持 baseline 默认，候选继续留在 draft/candidate。"
+    },
+    {
+      "id": "promote-candidate",
+      "summary": "把候选 bundle 设为默认（需主指标提升且护栏无回归）。"
+    },
+    {
+      "id": "retire-candidate",
+      "summary": "淘汰候选并保留失败证据。"
+    }
+  ],
+  "choice": "keep-baseline",
+  "evidence": {
+    "experiment_ids": ["pilot.example"],
+    "manifest_refs": ["experiments/prompt-eval/runs/<run_id>/manifest.json"],
+    "raw_logs": ["experiments/prompt-eval/runs/<run_id>/output.jsonl", "experiments/prompt-eval/runs/<run_id>/accept.log"],
+    "metrics": {
+      "primary_accept_pass_rate": null,
+      "guardrails": {
+        "tokens": null,
+        "tool_calls": null,
+        "elapsed_ms": null
+      }
+    },
+    "ci": []
+  },
+  "dissent": "样例字段：记录反对意见/反例/未排除的混杂因素（长度、随机性、单模型单 harness 等）。",
+  "rollback_trigger": "样例字段：若默认配置在主指标或护栏上出现预注册容许界之外的劣化，按预注册规则回退到上一版本默认 bundle 并保留证据。",
+  "status": "draft",
+  "owner": "unassigned"
+}

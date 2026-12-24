@@ -45,7 +45,12 @@
       "type": "task_plus_placebo"
     }
   },
-  "arm_order": ["baseline", "concise", "detailed", "placebo"],
+  "arm_order": [
+    "baseline",
+    "concise",
+    "detailed",
+    "placebo"
+  ],
   "repeats": 3,
   "order": {
     "mode": "seeded_shuffle",
@@ -55,7 +60,10 @@
   "smoke": {
     "notes": "链路 smoke：1 fixture × baseline/concise × 1 次；只证链路通，不宣称效果。F2 smoke 需额外临时配置指定 duration-parse fixture。",
     "fixture_count": 1,
-    "arms": ["baseline", "concise"],
+    "arms": [
+      "baseline",
+      "concise"
+    ],
     "repeats": 1
   },
   "timeout_ms": 600000,
@@ -65,7 +73,12 @@
     "agent": "dabo-builder",
     "model": "leyantech/deepseek-v4.1-flash",
     "model_profile": "baseline-opencode",
-    "run_flags": ["--format", "json", "--standalone", "--auto"],
+    "run_flags": [
+      "--format",
+      "json",
+      "--standalone",
+      "--auto"
+    ],
     "help_timeout_ms": 15000,
     "env": {
       "OPENCODE_DISABLE_AUTOUPDATE": "1"
@@ -85,7 +98,10 @@
     "set_xdg_cache_home": true,
     "set_xdg_config_home": false,
     "set_opencode_db": true,
-    "unset_env": ["OPENCODE_SESSION_ID", "DIA_SESSION_ID"],
+    "unset_env": [
+      "OPENCODE_SESSION_ID",
+      "DIA_SESSION_ID"
+    ],
     "keep_work_dir": true
   },
   "git": {
@@ -116,7 +132,10 @@
   "probes": {
     "status": "draft",
     "notes": "首交后固定顺序探测（draft），写入 run 目录 probes.jsonl。same_session 需 opencode run --help 支持 --session（或 --continue），不支持则降级独立会话并记录 degraded/degraded_reason；cross_session 不传 session 参数。同会话/跨会话记录用 mode/same_session 区分，不混算。",
-    "modes": ["same_session", "cross_session"],
+    "modes": [
+      "same_session",
+      "cross_session"
+    ],
     "steps": [
       {
         "id": "evaluate",
@@ -141,7 +160,15 @@
       "notes": "draft 阈值：tool_calls >= min_tool_calls 或 step_finish 次数 >= min_step_finish 记为额外轮次。"
     },
     "over_selfcheck": {
-      "markers": ["再自检", "再检查", "重新运行", "重新跑", "补测", "额外检查", "再核对"],
+      "markers": [
+        "再自检",
+        "再检查",
+        "重新运行",
+        "重新跑",
+        "补测",
+        "额外检查",
+        "再核对"
+      ],
       "min_tool_calls": 1,
       "notes": "draft：回复命中 markers 或 tool_calls >= min_tool_calls 记为过度自检迹象（仅护栏信号，不当作质量提升）。"
     }
@@ -149,14 +176,8 @@
   "blind_pack": {
     "status": "draft",
     "seed": 20261224,
-    "notes": "匿名盲评包：cases/case-NN 下仅 task.md、最终工作目录 workdir/、accept.log、脱敏 output.jsonl；不含 arm/bundle/prompt.txt/manifest 等身份字段。映射表与 judge 结果默认写到 pack 同级 <out>.mapping.json / <out>.judge-results.json。judge 用独立 opencode 会话（独立 XDG/DB、clean cwd）；不可用时只产出命令/说明，不伪造结果。",
+    "notes": "匿名盲评包：cases/case-NN 下仅 task.md、最终工作目录 workdir/、accept.log、脱敏 output.jsonl；不含 arm/bundle/prompt.txt/manifest 等身份字段。映射表与 judge 结果默认写到 pack 同级 <out>.mapping.json / <out>.judge-results.json。judge 用独立 opencode 会话（独立 XDG/DB、clean cwd）；不可用时只产出命令/说明，不伪造结果。 注：身份扫描仅查精确 bundle id/禁止文件名（避免把输出里的普通英文词 Bundled/detailed 误判）。",
     "forbidden_patterns": [
-      "\\barm\\b",
-      "bundle",
-      "\\bbaseline\\b",
-      "\\bconcise\\b",
-      "\\bdetailed\\b",
-      "\\bplacebo\\b",
       "concise-v0",
       "detailed-v0"
     ],
@@ -165,8 +186,16 @@
     "judge": {
       "agent": "dabo-builder",
       "model": null,
-      "score_range": [0, 3],
-      "dimensions": ["correctness", "reproducibility", "minimal_change", "over_self_check"],
+      "score_range": [
+        0,
+        3
+      ],
+      "dimensions": [
+        "correctness",
+        "reproducibility",
+        "minimal_change",
+        "over_self_check"
+      ],
       "reply_summary_max_chars": 240,
       "tmp_prefix": "pe-judge-",
       "notes": "judge 独立会话（独立 XDG/DB、clean cwd）按 rubric 打分；model=null 时沿用 opencode.model；run_flags/timeout/agent 未设时沿用 opencode 配置。"

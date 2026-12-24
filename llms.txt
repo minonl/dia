@@ -48,7 +48,7 @@
 - [dia 状态页（单一事实源）](https://github.com/minonl/dia/blob/main/docs/status.md): 本页 §1–§4 仍是 2026-11-03 快照，未逐行重写；「现在做到哪了」优先看 overview.md §3。
 - [全自动团队：人只在验收介入](https://github.com/minonl/dia/blob/main/docs/team-automation.md): 目标：计划→实现→验证→对抗→修复全自动循环；人只在验收阶段拍板。
 - [团队章程：谁来做 dia（开发团队）](https://github.com/minonl/dia/blob/main/docs/team.md): 2026-10-28 升级：开发团队执行模式改为全自动循环（计划→实现→验证→对抗→修复），人只在验收阶段介入；
-- [用户路径（SSOT）](https://github.com/minonl/dia/blob/main/docs/user-path.md): 状态：用户路径 SSOT（2026-12-24；目标形态 + 当前落地双轨，逐项标状态）。
+- [用户路径（SSOT）](https://github.com/minonl/dia/blob/main/docs/user-path.md): 状态：用户路径 SSOT v2（2026-12-24）。主文环境无关（阶段 / 任务契约 / 证据 / 授权）；具体工具与域流程只在附录 A（环境实例）与附录 B（裁剪矩阵）出现。
 - [版本与多会话（persona / kit）](https://github.com/minonl/dia/blob/main/docs/versioning.md): 问题：dia 要支持升级/本地迭代期间不同会话用不同版本 persona；kit 是否也要会话级版本？
 - [dia 长期定位：从"安装器"到 superagent / agent-team 工厂](https://github.com/minonl/dia/blob/main/docs/vision.md): 2026-11-03，方向性文档。它不是现状——现状看 overview.md 与 status.md；
 - [worktree 纪律（`dia wt`）](https://github.com/minonl/dia/blob/main/docs/worktree.md): 目标：把「任何 git 改动走 worktree」从靠人记变成脚本可断言。

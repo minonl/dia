@@ -1,0 +1,98 @@
+{
+  "schema_version": "0.1",
+  "status": "draft",
+  "notes": "最小 pilot 配置（draft）。所有数值（重复次数、超时、容差、长度偏移等）均为占位/草案值，不是最终红线；预注册与对照实验完成前不得据此宣称效果。",
+  "paths": {
+    "registry": "registry.example.json",
+    "fixtures_dir": "fixtures",
+    "runs_dir": "runs"
+  },
+  "fixtures": [
+    {
+      "id": "csv-parse",
+      "status": "active",
+      "dir": "csv-parse",
+      "task": "task.md",
+      "initial": "initial",
+      "accept": "accept.sh",
+      "hidden": "hidden",
+      "notes": "held-out 边界 CSV 行解析 fixture；与历史分析无关。"
+    },
+    {
+      "id": "F2-placeholder",
+      "status": "placeholder",
+      "notes": "第二个 held-out fixture 占位，不参与运行。"
+    }
+  ],
+  "arms": {
+    "baseline": {
+      "type": "task_only"
+    },
+    "concise": {
+      "type": "task_plus_bundle",
+      "bundle_id": "concise-v0"
+    },
+    "placebo": {
+      "type": "task_plus_placebo"
+    }
+  },
+  "arm_order": ["baseline", "concise", "placebo"],
+  "repeats": 3,
+  "smoke": {
+    "notes": "链路 smoke：1 fixture × baseline/concise × 1 次；只证链路通，不宣称效果。",
+    "fixture_count": 1,
+    "arms": ["baseline", "concise"],
+    "repeats": 1
+  },
+  "timeout_ms": 600000,
+  "accept_timeout_ms": 60000,
+  "opencode": {
+    "bin": "opencode",
+    "agent": "dabo-builder",
+    "model": "leyantech/deepseek-v4.1-flash",
+    "model_profile": "baseline-opencode",
+    "run_flags": ["--format", "json", "--standalone", "--auto"],
+    "env": {
+      "OPENCODE_DISABLE_AUTOUPDATE": "1"
+    },
+    "max_buffer_bytes": 67108864
+  },
+  "isolation": {
+    "tmp_prefix": "pe-",
+    "work_subdir": "work",
+    "data_subdir": "xdg-data",
+    "state_subdir": "xdg-state",
+    "cache_subdir": "xdg-cache",
+    "config_subdir": "xdg-config",
+    "db_file": "opencode.db",
+    "set_xdg_data_home": true,
+    "set_xdg_state_home": true,
+    "set_xdg_cache_home": true,
+    "set_xdg_config_home": false,
+    "set_opencode_db": true,
+    "unset_env": ["OPENCODE_SESSION_ID", "DIA_SESSION_ID"],
+    "keep_work_dir": true
+  },
+  "git": {
+    "bin": "git",
+    "user_name": "prompt-eval",
+    "user_email": "prompt-eval@local",
+    "commit_message": "fixture initial snapshot"
+  },
+  "placebo": {
+    "text_file": "prompts/placebo.txt",
+    "match": "concise_added_chars",
+    "offset_chars": 0,
+    "tolerance_chars": 16,
+    "on_length_mismatch": "fail",
+    "notes": "match=concise_added_chars 表示 placebo 追加文本长度对齐 concise 追加条目长度（+offset），容差 ±tolerance_chars；超差时 fail=中止并写失败 manifest，regenerate=按目标长度重复/截断基础文本。"
+  },
+  "prompt_assembly": {
+    "task_body_separator": "\n\n",
+    "entry_separator": "\n"
+  },
+  "evidence": {
+    "redact": true,
+    "runs_gitignore": "runs 目录不入库"
+  }
+}

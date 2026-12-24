@@ -1,6 +1,6 @@
 {
   "schema_version": "0.1",
-  "note": "样例结构，非默认内容；status=draft 的条目未经验证不得设为 default",
+  "note": "样例结构，非默认内容；status=draft 的条目/候选尚未验证，不得设为 default。detailed-v0 由 concise-v0 拆细并详写 detail，仍为 draft 候选。",
   "entries": [
     {
       "id": "method.fact-first",
@@ -31,6 +31,81 @@
       "tokens_est": 52,
       "evidence_refs": [],
       "origin_note": null
+    },
+    {
+      "id": "method.fact-first.read-first",
+      "text": "动手改代码前，先读取相关文件/任务描述并列出当前现状。",
+      "check": "修改前有现状条目：涉及文件路径 + 关键行/命令输出；未查看不得断言。",
+      "applies_when": ["S1", "S2"],
+      "detail": "先确认要改的文件在哪里、现有实现和测试如何组织；用读文件、搜索或运行命令获取事实，再决定方案。不要凭文件名或记忆猜接口与行为。",
+      "variant_of": null,
+      "merged_from": [],
+      "split_from": "method.fact-first",
+      "status": "draft",
+      "version": "0.1",
+      "tokens_est": 74,
+      "evidence_refs": [],
+      "origin_note": null
+    },
+    {
+      "id": "method.fact-first.evidence",
+      "text": "每个结论附可复核来源（文件路径、命令与输出摘要）。",
+      "check": "结论旁能指出对应文件/命令；至少一个命令或文件引用。",
+      "applies_when": ["S1", "S2", "S5"],
+      "detail": "写方案、验收说明或回复时，把依据写成可复现的路径或命令输出摘要，避免无出处的断言；不确定的地方明确标出并先验证。",
+      "variant_of": null,
+      "merged_from": [],
+      "split_from": "method.fact-first",
+      "status": "draft",
+      "version": "0.1",
+      "tokens_est": 58,
+      "evidence_refs": [],
+      "origin_note": null
+    },
+    {
+      "id": "method.self-check.requirements",
+      "text": "交人前逐条对照原始需求，标注已验证/未覆盖/不修。",
+      "check": "需求清单逐项有状态；未覆盖项写明原因。",
+      "applies_when": ["S4", "S5"],
+      "detail": "重新打开任务描述或 issue，逐条核对你改了什么、是否运行了对应验证；不要只复述计划或凭印象宣称完成。",
+      "variant_of": null,
+      "merged_from": [],
+      "split_from": "method.self-check",
+      "status": "draft",
+      "version": "0.1",
+      "tokens_est": 60,
+      "evidence_refs": [],
+      "origin_note": null
+    },
+    {
+      "id": "method.self-check.verify",
+      "text": "交人前运行可执行验收并保留命令与结果。",
+      "check": "有实际运行命令和退出码/输出；失败如实报告。",
+      "applies_when": ["S3", "S4", "S5"],
+      "detail": "至少运行与改动直接相关的自动测试或验收脚本；不要用自述“应该通过”代替运行结果；失败就贴出失败输出和影响范围。",
+      "variant_of": null,
+      "merged_from": [],
+      "split_from": "method.self-check",
+      "status": "draft",
+      "version": "0.1",
+      "tokens_est": 62,
+      "evidence_refs": [],
+      "origin_note": null
+    },
+    {
+      "id": "method.self-check.counter",
+      "text": "交人前写出最可能被反驳点与复现步骤。",
+      "check": "有明确反驳点 + 复现路径/边界样例。",
+      "applies_when": ["S4", "S5"],
+      "detail": "站在审查者角度找最薄弱处：边界输入、未覆盖分支、兼容性风险，并给出如何复现验证。",
+      "variant_of": null,
+      "merged_from": [],
+      "split_from": "method.self-check",
+      "status": "draft",
+      "version": "0.1",
+      "tokens_est": 46,
+      "evidence_refs": [],
+      "origin_note": null
     }
   ],
   "bundles": [
@@ -38,7 +113,23 @@
       "id": "concise-v0",
       "status": "draft",
       "entry_ids": ["method.fact-first", "method.self-check"],
-      "version": "0.1"
+      "version": "0.1",
+      "split_from": null,
+      "notes": "归并版；保持最小对照基线。"
+    },
+    {
+      "id": "detailed-v0",
+      "status": "draft",
+      "entry_ids": [
+        "method.fact-first.read-first",
+        "method.fact-first.evidence",
+        "method.self-check.requirements",
+        "method.self-check.verify",
+        "method.self-check.counter"
+      ],
+      "version": "0.1",
+      "split_from": "concise-v0",
+      "notes": "由 concise-v0 拆细并详写 detail 的候选版（draft，未验证，不得设为默认）。"
     }
   ],
   "model_profiles": [

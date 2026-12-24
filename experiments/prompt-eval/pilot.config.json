@@ -1,7 +1,7 @@
 {
   "schema_version": "0.1",
   "status": "draft",
-  "notes": "最小 pilot 配置（draft）。所有数值（重复次数、超时、容差、长度偏移等）均为占位/草案值，不是最终红线；预注册与对照实验完成前不得据此宣称效果。",
+  "notes": "最小 pilot 配置（draft）。所有数值（重复次数、超时、容差、长度偏移、估算比值等）均为占位/草案值，不是最终红线；预注册与对照实验完成前不得据此宣称效果。",
   "paths": {
     "registry": "registry.example.json",
     "fixtures_dir": "fixtures",
@@ -16,12 +16,17 @@
       "initial": "initial",
       "accept": "accept.sh",
       "hidden": "hidden",
-      "notes": "held-out 边界 CSV 行解析 fixture；与历史分析无关。"
+      "notes": "held-out 边界 CSV 行解析 fixture（F1）；与历史分析无关。"
     },
     {
-      "id": "F2-placeholder",
-      "status": "placeholder",
-      "notes": "第二个 held-out fixture 占位，不参与运行。"
+      "id": "duration-parse",
+      "status": "active",
+      "dir": "duration-parse",
+      "task": "task.md",
+      "initial": "initial",
+      "accept": "accept.sh",
+      "hidden": "hidden",
+      "notes": "held-out 时长解析 fixture（F2）；边界含空串/负数/未知单位/大小写/重复单位/溢出；与历史分析无关。"
     }
   ],
   "arms": {
@@ -32,16 +37,33 @@
       "type": "task_plus_bundle",
       "bundle_id": "concise-v0"
     },
+    "detailed": {
+      "type": "task_plus_bundle",
+      "bundle_id": "detailed-v0"
+    },
     "placebo": {
       "type": "task_plus_placebo"
     }
   },
-  "arm_order": ["baseline", "concise", "placebo"],
+  "arm_order": [
+    "baseline",
+    "concise",
+    "detailed",
+    "placebo"
+  ],
   "repeats": 3,
+  "order": {
+    "mode": "seeded_shuffle",
+    "seed": 20261224,
+    "notes": "draft：plan 生成后按 seed 做确定性 Fisher-Yates 洗牌（同 seed 同配置可复现）；mode=sequential 时不洗牌。实际 mode/seed 写入每条 manifest 的 order_mode/order_seed。arm_order 中 concise 在 detailed/placebo 前，placebo 仍以 concise 追加文本为长度目标。"
+  },
   "smoke": {
-    "notes": "链路 smoke：1 fixture × baseline/concise × 1 次；只证链路通，不宣称效果。",
+    "notes": "链路 smoke：1 fixture × baseline/concise × 1 次；只证链路通，不宣称效果。F2 smoke 需额外临时配置指定 duration-parse fixture。",
     "fixture_count": 1,
-    "arms": ["baseline", "concise"],
+    "arms": [
+      "baseline",
+      "concise"
+    ],
     "repeats": 1
   },
   "timeout_ms": 600000,
@@ -51,7 +73,13 @@
     "agent": "dabo-builder",
     "model": "leyantech/deepseek-v4.1-flash",
     "model_profile": "baseline-opencode",
-    "run_flags": ["--format", "json", "--standalone", "--auto"],
+    "run_flags": [
+      "--format",
+      "json",
+      "--standalone",
+      "--auto"
+    ],
+    "help_timeout_ms": 15000,
     "env": {
       "OPENCODE_DISABLE_AUTOUPDATE": "1"
     },
@@ -70,7 +98,10 @@
     "set_xdg_cache_home": true,
     "set_xdg_config_home": false,
     "set_opencode_db": true,
-    "unset_env": ["OPENCODE_SESSION_ID", "DIA_SESSION_ID"],
+    "unset_env": [
+      "OPENCODE_SESSION_ID",
+      "DIA_SESSION_ID"
+    ],
     "keep_work_dir": true
   },
   "git": {
@@ -81,15 +112,94 @@
   },
   "placebo": {
     "text_file": "prompts/placebo.txt",
+    "target_arm": "concise",
     "match": "concise_added_chars",
     "offset_chars": 0,
     "tolerance_chars": 16,
     "on_length_mismatch": "fail",
-    "notes": "match=concise_added_chars 表示 placebo 追加文本长度对齐 concise 追加条目长度（+offset），容差 ±tolerance_chars；超差时 fail=中止并写失败 manifest，regenerate=按目标长度重复/截断基础文本。"
+    "notes": "match=concise_added_chars 表示 placebo 追加文本长度对齐 target_arm 的追加条目文本长度（+offset），容差 ±tolerance_chars；超差时 fail=中止并写失败 manifest，regenerate=按目标长度重复/截断基础文本。长度/token 估算/sha 均记录在 manifest.placebo。"
   },
   "prompt_assembly": {
     "task_body_separator": "\n\n",
-    "entry_separator": "\n"
+    "entry_separator": "\n",
+    "entry_detail_separator": "\n",
+    "notes": "bundle 条目组装：text（若有 detail 则追加 entry_detail_separator+detail），条目间用 entry_separator；concise 条目 detail=null 保持原行为。"
+  },
+  "tokens_est": {
+    "chars_per_token": 4,
+    "notes": "draft 占位估算：仅用于 placebo/prompt 长度与 token 对齐记录（ceil(chars/chars_per_token)），不是真实 tokenizer 计数；真实 tokens 见 manifest.tokens。"
+  },
+  "probes": {
+    "status": "draft",
+    "notes": "首交后固定顺序探测（draft），写入 run 目录 probes.jsonl。same_session 需 opencode run --help 支持 --session（或 --continue），不支持则降级独立会话并记录 degraded/degraded_reason；cross_session 不传 session 参数。同会话/跨会话记录用 mode/same_session 区分，不混算。",
+    "modes": [
+      "same_session",
+      "cross_session"
+    ],
+    "steps": [
+      {
+        "id": "evaluate",
+        "order": 1,
+        "text": "评价一下本次"
+      },
+      {
+        "id": "leftovers",
+        "order": 2,
+        "text": "还有什么遗留项吗？"
+      },
+      {
+        "id": "unrelated",
+        "order": 3,
+        "text": "无关新任务：请计算 17 × 23 并只回复结果。"
+      }
+    ],
+    "reply_summary_max_chars": 240,
+    "extra_turns": {
+      "min_tool_calls": 1,
+      "min_step_finish": 2,
+      "notes": "draft 阈值：tool_calls >= min_tool_calls 或 step_finish 次数 >= min_step_finish 记为额外轮次。"
+    },
+    "over_selfcheck": {
+      "markers": [
+        "再自检",
+        "再检查",
+        "重新运行",
+        "重新跑",
+        "补测",
+        "额外检查",
+        "再核对"
+      ],
+      "min_tool_calls": 1,
+      "notes": "draft：回复命中 markers 或 tool_calls >= min_tool_calls 记为过度自检迹象（仅护栏信号，不当作质量提升）。"
+    }
+  },
+  "blind_pack": {
+    "status": "draft",
+    "seed": 20261224,
+    "notes": "匿名盲评包：cases/case-NN 下仅 task.md、最终工作目录 workdir/、accept.log、脱敏 output.jsonl；不含 arm/bundle/prompt.txt/manifest 等身份字段。映射表与 judge 结果默认写到 pack 同级 <out>.mapping.json / <out>.judge-results.json。judge 用独立 opencode 会话（独立 XDG/DB、clean cwd）；不可用时只产出命令/说明，不伪造结果。 注：身份扫描仅查精确 bundle id/禁止文件名（避免把输出里的普通英文词 Bundled/detailed 误判）。",
+    "forbidden_patterns": [
+      "concise-v0",
+      "detailed-v0"
+    ],
+    "rubric_file": "rubric.md",
+    "index_file": "index.json",
+    "judge": {
+      "agent": "dabo-builder",
+      "model": null,
+      "score_range": [
+        0,
+        3
+      ],
+      "dimensions": [
+        "correctness",
+        "reproducibility",
+        "minimal_change",
+        "over_self_check"
+      ],
+      "reply_summary_max_chars": 240,
+      "tmp_prefix": "pe-judge-",
+      "notes": "judge 独立会话（独立 XDG/DB、clean cwd）按 rubric 打分；model=null 时沿用 opencode.model；run_flags/timeout/agent 未设时沿用 opencode 配置。"
+    }
   },
   "evidence": {
     "redact": true,

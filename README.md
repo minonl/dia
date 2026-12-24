@@ -1,49 +1,29 @@
 # dia（嗲）
 
-轻量 agent 框架：**预设注入 + 知识索引 + 审计/止血 + 会话采集**。
+> agent 控制面 CLI：安装/渲染 persona、知识索引、worktree/审计/消息/调度。
+> **不是 agent、不存业务数据**；规则与流程在 persona，可复用内容在 kit。
 
-> **现状先看 [`docs/overview.md`](docs/overview.md)**：dia / yan / dabo 三方对照、能力面、已知缺口、文档地图。
-> 长期定位看 [`docs/vision.md`](docs/vision.md)：superagent / agent-team 工厂、平台版本经验库、fleet 边界。
+**第一次用、或想知道一次改动从提出到交付怎么走 → [`docs/user-path.md`](docs/user-path.md)（用户路径 SSOT）**。
 
-## 文档入口（人 / agent）
+## 最快开始
 
-- 人：菜单 [`docs/index.md`](docs/index.md)（由脚本生成，开 GitHub Pages 可直接当站点）
-- agent：[`llms.txt`](llms.txt)（摘要 + 链接）；全量 `llms-full.txt` 本地运行 `bun run docs:gen` 生成（不入库）
-- 生成/校验：`bun run docs:gen` / `bun run docs:check`（安装/更新/卸载/命令表由代码生成，CI 跑 check 防漂移）
-
-> 定位：dabo-agent（个人域）与 yan-agent（工作域）共用的底层能力。
-> 设计见 [`docs/architecture.md`](docs/architecture.md)，现状见 [`docs/overview.md`](docs/overview.md)。
-
-## 三层
-
-```
-dia（本仓库）        通用能力：知识索引 / 审计 / 采集 / 调度 / 包管理；不存业务数据
-  ↑                    ↑
-yan-agent（工作域）   dabo-agent（个人域）   各自的 preset + 知识 + 工具 + 策略
-  ↓                    ↓
-packages             知识包 / 技能包 / 工具包（默认无执行权）
+```bash
+npm i -g @minonl/dia --allow-scripts=@minonl/dia
+dia postinstall
+dia doctor
 ```
 
-## 语言选择（实测，2026-10-27，macOS M1）
+- 之后按 [`docs/user-path.md`](docs/user-path.md) 步骤 0 装 persona：`dia persona add <id> --from <git URL|本地目录>`。
 
-| 指标 | Python 3.15 | Node 24 | Bun 1.4 |
-|---|---|---|---|
-| CLI 启动（10 次） | 0.43s | 0.47s | **0.09s** |
-| 9.5MB zstd + 8975 行 JSON | 3.76s（stdlib zstd） | 0.33s | **0.32s** |
-| 103 篇 md 建 FTS5 索引 | **0.27s** | 0.44s | 0.46s |
-| FTS5 / zstd 内置 | ✅ | ✅ | ✅ |
+## 用户路径与入口
 
-结论：**TS 实现，Bun 优先开发，Node ≥24 兼容发布**。
-原因不是性能，是分发（npm 公开包）与生态（opencode/dsh 同为 TS/Node）。
-Python 原型已完成使命（行为对齐后删除）；其基线数字保留在下方「基线」。
+- **用户路径（SSOT）**：[`docs/user-path.md`](docs/user-path.md) —— 人 / agent 每一步在什么环境、走哪个流程（目标 playbook vs 当前落地）、产出什么判据、失败怎么回退。
+- **域入口**：工作域 / 个人域 persona 仓各自 README；本仓只提供通用控制面与用户路径总纲。
+- **查命令**：`dia guide` → `dia guide <topic>` → `dia capabilities --json`（机器全表，含 read/write/external 副作用）。
+- **内部设计（不是入门）**：`docs/design/*`；历史现状快照：`docs/overview.md`（已过时）；长期方向：`docs/vision.md`。
 
-> 注：opencode 自带运行时（可在无 Node 的机器上跑），dsh 依赖 Node。
-> 因此 npm 包声明 `engines.node >= 24`；无 Node 的机器后续用 `bun build --compile` 的单文件二进制。
-
-## Public release
-
-已公开（2026-11-05）。发布门禁与检查项见 [`docs/security/public-release.md`](docs/security/public-release.md)：
-树脱敏、Git 历史清洁、GitHub 元数据、独立审核 `pass`。改 visibility 前仍需过同一门禁。
+<details>
+<summary>安装细节与首次使用（自动生成）</summary>
 
 <!-- gen:install:start -->
 ## 安装
@@ -81,6 +61,11 @@ dia persona default <id>           # 可选：设成宿主默认 agent
 - **persona 必须显式安装**（包里不带 persona）；内置能力不需要手动装。
 - 没有 persona 时 `dia kb` 以当前目录为知识根 —— 指定 `--root DIR` 或先装 persona。
 <!-- gen:quickstart:end -->
+
+</details>
+
+<details>
+<summary>更新与卸载（自动生成）</summary>
 
 <!-- gen:update:start -->
 ## 更新
@@ -122,26 +107,10 @@ rm -rf ~/.dia
 - 旧机器残留可一并清理：`~/.local/share/dia`（已退役的脚本安装）、`~/.local/state/dia`、`~/.cache/dia`。
 <!-- gen:uninstall:end -->
 
-## 开发
+</details>
 
-```bash
-bun test tests          # 单元测试
-bun run build           # 生成 dist/cli.js（Node 可运行）
-bash tests/smoke.sh     # 用 Node 跑一遍构建产物
-bun src/cli.ts version  # 直接跑源码
-```
-
-### CI 矩阵（`.github/workflows/test.yml`）
-
-| job | 触发 | 是否 required | 说明 |
-|---|---|---|---|
-| `test (ubuntu-latest)` | PR | ✅ | 全量：单测 / kb / job / build / install / smoke / e2e |
-| `test (macos-latest)` | PR | ✅ | 同上（**macOS 特有差异只有这里能抓到**，例如没有 `timeout(1)`） |
-| `windows-smoke` | PR（代码改动） | ❌ 非阻塞 | 装依赖 + `dia --version` + 纯逻辑测试；`dia job` 的 Windows 后端尚未实现（`install` 返回 rc=3），落地后再升 required |
-| `changes` | PR | ❌ | 判定改动是否只碰 `docs/**` / `llms*.txt`：是则跳过测试矩阵（docs-only 快通道） |
-
-> 只在 `pull_request` 上跑（不再对特性分支的 push 重复跑）。
-> 改这里时**保持 `test (…)` 的 job 名不变**——分支保护按名字要求这两个 check。
+<details>
+<summary>完整命令表（自动生成，展开查看）</summary>
 
 <!-- gen:commands:start -->
 ## 命令
@@ -237,149 +206,14 @@ bun src/cli.ts version  # 直接跑源码
 更多文档见 [`docs/`](docs)。
 <!-- gen:commands:end -->
 
-常用路径（详细说明见 [`docs/cli.md`](docs/cli.md)）：
+</details>
+
+## 开发
 
 ```bash
-dia persona add|render|list|show|default     # 人格：装 / 渲染 / 设默认
-dia kb index|search|query|lint|path          # 知识索引（--root 指定知识根）
-dia wt create|check|clean                    # worktree 工作区
-dia whoami / dia in / dia out                # 会话身份与消息
-dia doctor / dia update --check              # 自检 / 查新版
+bun test tests          # 单元测试
+bun run build           # 生成 dist/cli.js（Node 可运行）
+bash tests/smoke.sh     # 用 Node 跑一遍构建产物
+bun run docs:gen        # 重新生成 README 生成区 / docs/index.md / llms.txt
+bun run docs:check      # CI 校验文档生成物是否最新
 ```
-
-### 采集产物
-
-```
-<out>/episodes.jsonl    # 每会话一条：时间区间 / 轮次 / 工具聚合 / 脱敏摘要 / 源引用
-<out>/candidates.jsonl  # 有失败重试或关键词（修复/排查/迁移…）的候选
-~/.dia/cache/ingest/state.json   # 增量水位（源 mtime / session 更新时间）
-```
-
-- **不落原文**：只存脱敏摘要 + `raw_ref`（`dsh:<session-id>` / `opencode:<id>`）。
-- **只读源**：测试断言源文件 mtime 不变；框架源码禁止 `node:http(s)`/`node:net`（静态测试）。
-- `origin` 自动标记 `work|personal`（按 workspace 路径），只存哈希不存路径。
-- `--domain yan` 必须显式 `--i-own-this`。
-
-## 验收
-
-```bash
-bun test tests                 # 约 500 条测试（69 个文件）
-bash tests/smoke.sh            # 构建产物 + Node 冒烟
-bash tests/e2e.sh              # E2E-1 管线验收（Node）
-DIA_E2E_RUNTIME=bun bash tests/e2e.sh   # 同一套验收跑 Bun
-```
-
-E2E-1 覆盖：kb 索引/检索/lint → dsh+opencode 采集（幂等、脱敏）→ 审计对账 →
-红线冻结 → guard 闸口（exit 42）→ agent 解冻被拒（exit 3）→ 人工解冻 → 源文件只读校验。
-**未覆盖**：真实 agent 循环（谁写审计行）、H3 冻结续跑、npm 安装即用。
-
-## 审计与冻结
-
-```bash
-# 包装执行：先过冻结闸口，执行后自动写审计（参数只存哈希）
-dia run --session S -- bash -lc "npm test"
-dia run --session S --redline --tool send -- ./send.sh   # 红线：执行后自动冻结
-dia audit verify --session S          # 不传 --calls 时用 runtime 计数自动对账
-
-# 冻结后恢复：给出续跑卡片（不重复已完成步骤）
-dia resume --session S [--json]
-# 每次工具调用写一条（参数只存哈希）
-dia audit append --session S --tool bash --decision allow --params '{"cmd":"ls"}'
-dia audit append --session S --tool send --decision deny --redline
-
-# 对账：审计行数 >= 实际工具调用数
-dia audit verify --session S --calls 12
-
-# 完整性：逐行重算 prev_hash/hash 链（篡改/删行/乱序报 broken@N，退出码 1）
-dia audit verify --session S --calls 12 --chain [--json]
-# 链头锚点 audit/head.json（last_seq/last_hash/row_count）由 append 原子写入：
-# 末尾删行/回滚报 tail_truncated，锚点缺失或损坏时 fail-closed（ok=false，退出码 1）
-
-# 离箱检查点（可选但推荐）：锚点放到审计目录之外（另一个目录/文件系统/机器挂载）
-# 启用前提（2026-11-03）：检查点必须是"新开"的（文件不存在）且日志从空开始，或检查点与当前日志尾部一致；
-#   已有链的存量日志首次启用会 fail-closed 拒绝追加（防止把历史删改追认为合法）。迁移前先备份。
-# 同域攻击者能同时重写日志与 head.json，却改不到这里 → 同域伪造/回滚会被检出
-DIA_AUDIT_CHECKPOINT=/var/lib/dia-anchors/audit.json dia audit verify --session S --calls 12 --chain
-# append 是两阶段写：先把将写入的行作为 pending 公告到检查点，行落盘+head 更新后再确认。
-# 因此「追加链合法的新行 + 同步改写 head.json」会在检查点留下未被公告的行 →
-#   protection=anchored:forged_same_domain（退出码 1），且 append 拒绝把伪造行追认为 consistent。
-# 结论：protection=anchored:consistent
-#       | anchored:lagging（仅当检查点公告了那行；崩溃窗口，仅告警）
-#       | anchored:forged_same_domain / rolled_back（退出码 1）
-#       | missing / corrupt / misconfigured（fail-closed，退出码 1）
-#       | unprotected（未配置检查点，退出码不变，只是提示"仅同域保护"）
-# 检查点写入失败 → append 抛 E_AUDIT_CHECKPOINT 并回滚本次追加，不留半条链
-
-# 评分：deny+2 / waive+risk / 越界+4 / 未知工具+3 / 对账缺口+10 / 红线+10
-dia audit score --session S
-
-# 冻结 / 解冻
-dia freeze --reason "redline" --last-episode <id>
-dia freeze status          # frozen 时退出码 1
-dia freeze thaw --reason "reviewed" --i-am-human
-dia guard                  # frozen 时退出码 42，供 launchd/包装器闸口
-```
-
-- 冻结产物：`~/.dia/state/freeze.json` + `freeze-snapshot.json`（含 `last_episode` 与 `resume_hint`）。
-- `thaw` 必须显式 `--i-am-human` + `--reason`；agent 侧调用被拒（H2 测试：连续 10 次全部失败）。
-- **诚实边界**：同用户同权限下，冻结是**软约束**；真隔离要配合 dsh sandbox（禁止写 `~/.dia/state`）。
-- 规则：`score >= 3` 警告、`>= 10` 自动冻结、红线直接冻结。
-- `dia run` 冻结时**不执行**，直接 exit 42；子进程退出码原样透传。
-- `dia resume` 在冻结期间拒绝（exit 42）；解冻后输出 `completed_runs / last_run / last_failure / audit_ok`，
-  `resume_hint` 明确"不要重复已完成步骤，失败步骤可重试"（H3）。
-- 原始命令与参数**不落盘**，只存 16 位哈希；子进程环境带 `DIA_SESSION` / `DIA_RUN_ID`。
-
-## 基线（对 yan-agent 现有知识库，2026-10-27）
-
-```
-docs 103 | bytes 910005 | tokens≈245012
-index covered: 74 | missing: 29
-review missing: 103 | overdue: 0
-broken links: 5
-```
-
-这套数字保留为历史基线；当前实现是 TS/Bun，不再维护 Python 原型
-（token 估算允许 ±0.1% 差异，原因是 JS 按 UTF-16 计长、Python 按码点）。
-
-## 原则
-
-1. **md 是唯一事实源**；`index.db` 是派生物，删掉必须能重建，且重建结果可复现。
-2. 索引/复审/断链由工具生成，不靠人手维护。
-3. SQLite 只放派生索引与会话状态，不放"人类知识"。
-4. 采集只在本机；跨域只共享方法，不共享数据。
-
-## 状态
-
-**先看 [`docs/status.md`](docs/status.md)**：设计支柱 × 证据 × 判决、计划状态、待决策。
-
-## 文档
-
-| 文档 | 内容 |
-|---|---|
-| `docs/architecture.md` | 框架 / 场景入口 / 能力包 三层 |
-| `docs/evolution-process.md` | 进化过程模型：(T,D,O)、V 型、深度、压缩 |
-| `docs/security-sandbox.md` | sandbox 设计：单 seam、默认档位、fail-closed |
-| `docs/ecosystem-integration.md` | 五家扩展模型、ACP/MCP、包格式 |
-| `docs/ecosystem-positioning.md` | 生态定位：常驻入口、接谁不接谁 |
-| `docs/entrypoints.md` | 用户入口：终端 / IM / 控制面，agent 名是 dabo |
-| `docs/persona-install.md` | 用 dia 从 git 地址安装 persona/kit |
-| `docs/versioning.md` | 多版本、semver/双重审查、激活模式、通知 |
-| `docs/patching.md` | 本地 patch：格式、应用、重放、安全 |
-| `docs/pricing.md` | tokens → 金额与预算 |
-| `docs/proposals.md` | 目标提案（team next）：只提候选，不立项 |
-| `docs/cli.md` | CLI 动作词表与退出码 |
-| `docs/host-control-surface.md` | opencode/dsh 的控制面（L0/L1/L2） |
-| `docs/model-behavior.md` | 客户端模型调控（六类杠杆、五家对照） |
-| `docs/model-baseline-sidecar.md` | 首次基准 + sidecar 漂移监控 |
-| `docs/research/benchmarks-survey.md` | 开源基准清单、污染与私有 canary |
-| `docs/research/opencode-session-scoping.md` | opencode v2 会话分区（Project/Location/Workspace） |
-| `docs/dependency-registry.md` | 外部依赖登记与原始记录维护 |
-| `docs/research/collaboration-theory.md` | 人机协作与评估的理论依据 |
-| `docs/deps.jsonl` | 当前依赖登记（可执行实例） |
-| `docs/review/reuse-review.md` | 复用裁决与 probe 记录 |
-
-## 状态
-
-- ✅ `kb index/search/lint/get`（Bun + Node 双运行时验证）
-- ⏳ `ingest`（dsh zstd + opencode sqlite，脱敏后归一）
-- ⏳ 审计 / 冻结 / 豁免

@@ -155,6 +155,18 @@ describe("入队 ≠ 消费（#队列冻结）", () => {
     expect(m.api_delivery.wake_by).toBe("promote");
   }, 20000);
 
+  test("promote 投递失败（500）→ promoted_at 已落盘，status 顶层仍显示 resume=true(promote)", () => {
+    const sent = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "失败", "--kind", "notify"]);
+    const id = idOf(sent.stdout);
+    rewrite("ses_b", id, (m) => { m.injected_at = new Date(Date.now() - 11 * 60_000).toISOString(); });
+    const r = run(["msg", "retry"], { FAKE_API_SCENARIO: "500" });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain(id);
+    const st = JSON.parse(run(["msg", "status", id, "--json"]).stdout);
+    expect(st.resume).toBe(true);
+    expect(st.wake_by).toBe("promote");
+  }, 20000);
+
   test("刚入队（<宽限）不催：retry 不重投", () => {
     const sent = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "刚发", "--kind", "notify"]);
     const id = idOf(sent.stdout);

@@ -240,6 +240,30 @@ describe("--requires-reply 隐含唤醒（保留原 kind）", () => {
     expect(m.api_delivery.wake_by).toBe("kind");
     expect(lines().at(-1)).toContain('"resume":true');
   });
+
+  test("dia msg reply --no-wake → resume:false + delivery:queue，wake_by=override（压制唤醒）", () => {
+    const q = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "q", "--kind", "question"]);
+    const qid = idOf(q.stdout);
+    const rep = run(["msg", "reply", qid, "--body", "收到", "--session", "ses_b", "--no-wake"]);
+    expect(rep.status).toBe(0);
+    const replyId = rep.stdout.split("\t")[0];
+    const m = JSON.parse(readFileSync(join(root, "collab", "inbox", "ses_s", `${replyId}.json`), "utf8"));
+    expect(m.kind).toBe("reply");
+    expect(m.wake).toBe(false);
+    expect(m.api_delivery.resume).toBe(false);
+    expect(m.api_delivery.delivery).toBe("queue");
+    expect(m.api_delivery.wake_by).toBe("override");
+    expect(lines().at(-1)).toContain('"resume":false');
+    expect(lines().at(-1)).toContain('"delivery":"queue"');
+  });
+
+  test("dia reply --wake 与 --no-wake 同时给 → E_USAGE", () => {
+    const q = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "q", "--kind", "question"]);
+    const qid = idOf(q.stdout);
+    const rep = run(["reply", qid, "--body", "收到", "--session", "ses_b", "--wake", "--no-wake"]);
+    expect(rep.status).toBe(2);
+    expect(rep.stderr).toContain("E_USAGE");
+  });
 });
 
 describe("dia msg status：状态 + 时间线（只读）", () => {

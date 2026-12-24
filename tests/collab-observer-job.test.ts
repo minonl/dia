@@ -123,9 +123,14 @@ describe("interval 单一事实源 = job registry", () => {
     chmodSync(launcher, 0o755);
     const name = "fake-opencode-bin";
     symlinkSync(launcher, join(wrapDir, name));
+    // 真身也是软链（Homebrew/Nix shim）：realpath basename 仍等于 name → 应优先于包装器
+    const pkgDir = join(root, "pkg");
+    mkdirSync(pkgDir, { recursive: true });
+    const target = join(pkgDir, name);
+    writeFileSync(target, "#!/bin/sh\necho ok\n");
+    chmodSync(target, 0o755);
     const real = join(realDir, name);
-    writeFileSync(real, "#!/bin/sh\necho ok\n");
-    chmodSync(real, 0o755);
+    symlinkSync(target, real);
     expect(observer.resolveOnPath(name, `${wrapDir}:${realDir}`)).toBe(real);
     expect(observer.resolveOnPath(name, wrapDir)).toBe(join(wrapDir, name));
   });

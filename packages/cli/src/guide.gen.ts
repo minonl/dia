@@ -195,10 +195,10 @@ dia kb lint [--stale-days 90] [--strict]   # 结构检查；--strict 有问题�
 | \`reply\` | **立即唤醒**（\`resume:true\`） | 答复对方的问题/请求：等答复的一方要接着动作（不想唤醒用 \`--no-wake\`） |
 | \`notify\` | 只入队（\`resume:false\` + \`delivery:queue\`） | 只是告知，等对方下次开工自己读；⚠️ **可能与你自己的下一条输入同批出现**（实测：入队 4 分钟后被同一 turn 带进来，见 #300）；入队超过 \`DIA_MSG_PROMOTE_AFTER_MS\`（默认 5 分钟）仍未消费 → 自动强制唤醒一次（\`wake_by=promote\`），不会永久躺着 |
 
-补充规则（优先级：**显式覆盖 > \`--requires-reply\` > kind**）：
+补充规则（优先级：**显式覆盖 > kind 规则 > \`--requires-reply\` 兜底**）：
 
-- \`--requires-reply\` → **隐含唤醒**，但 **kind 不变**（不会把 \`notify\` 偷偷改成 \`question\`），来源记 \`requires-reply\`；
 - \`--wake\` / \`--no-wake\` → 只对这一条消息的显式覆盖（随消息持久化，重投沿用；\`--no-wake\` 能压过 \`requires-reply\`，也不参与自动 promote）；
+- \`--requires-reply\` → 对非唤醒类（如 \`notify\`）**兜底唤醒**，但 **kind 不变**（不会把 \`notify\` 偷偷改成 \`question\`），来源记 \`requires-reply\`；
 - 解冻 promote → \`notify\` 入队超窗仍未消费时自动 \`resume:true\` 一次，来源记 \`promote\`；
 - 未知 kind 按「不唤醒」处理（保守：宁可不烧 token）。
 

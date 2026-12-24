@@ -146,7 +146,7 @@ export function wakeForKind(kind: string): boolean {
   return kind === "question" || kind === "handoff" || kind === "reply";
 }
 
-/** 唤醒决定的来源：显式覆盖 / `--requires-reply` / kind 规则 / 队列解冻 promote（按优先级）。 */
+/** 唤醒决定的来源：显式覆盖 / kind 规则 / `--requires-reply` 兜底 / 队列解冻 promote。 */
 export type WakeBy = "override" | "requires-reply" | "kind" | "promote";
 
 export interface WakeDecision {
@@ -157,11 +157,11 @@ export interface WakeDecision {
 }
 
 /**
- * 最终唤醒决定，优先级：**显式覆盖 > `--requires-reply` > kind 规则**。
+ * 最终唤醒决定，优先级：**显式覆盖 > kind 规则 > `--requires-reply` 兜底**。
  *   · `--wake` / `--no-wake` → override（`--no-wake` 可压过 requires-reply）
- *   · `requires_reply:true`（且 kind 本身不唤醒）→ 唤醒，但**保留原 kind**，来源记 `requires-reply`
+ *   · question / handoff / reply → kind 规则唤醒（来源记 `kind`）；notify → 只入队
+ *   · `requires_reply:true`（且 kind 本身不唤醒）→ 兜底唤醒，但**保留原 kind**，来源记 `requires-reply`
  *     （用户心智：我要求对方回复，就该叫醒对方；不偷偷把 notify 改成 question）
- *   · question / handoff / reply → kind 规则唤醒；notify → 只入队
  * 注意：`dia msg reply` 建的是 `kind=reply, requires_reply=false`，按 kind 规则仍会唤醒等待答复的一方。
  */
 export function decideWake(kind: string, opts: { override?: boolean; requiresReply?: boolean } = {}): WakeDecision {

@@ -1,11 +1,11 @@
 // dia collab observer（M3a）：只读看板 + 一次性 tick
 // 设计：docs/design/comm-semantics.md §7
 // 约束：一次只跑一个 tick（定时交给 dia job）；不写消息状态；不常驻；不联网。
-import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { delimiter } from "node:path";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import * as collab from "./collab.ts";
 import * as paths from "./paths.ts";
 import * as job from "./job.ts";
@@ -150,10 +150,16 @@ export function resolveOnPath(name: string, envPath = process.env.PATH || ""): s
     const p = join(homedir(), ".opencode", "bin", name);
     if (existsSync(p) && !candidates.includes(p)) candidates.push(p);
   } catch { /* ignore */ }
-  // 优先非符号链接的真二进制：PATH 靠前的 `~/.yan-agent/bin/opencode` 是凭据包装器（软链），
-  // 定时任务的最小 PATH 里它找不到真身 → E_API_SPAWN（2026-12-04 起的 msg-upkeep 全灭根源）。
+  // 优先真二进制，别被 PATH 靠前的 `~/.yan-agent/bin/opencode`（凭据包装器软链）挡住：
+  //  · 非软链：直接是二进制；
+  //  · 软链但 realpath basename === name：Homebrew/Nix 这类正常 shim（真身仍是同名可执行文件）；
+  //  · 软链指向别的名字（yan-cred-launcher 等包装器）：排到最后。
+  const resolvedName = (p: string): string => { try { return basename(realpathSync(p)); } catch { return ""; } };
   for (const p of candidates) {
     try { if (!lstatSync(p).isSymbolicLink()) return p; } catch { /* ignore */ }
+  }
+  for (const p of candidates) {
+    if (resolvedName(p) === name) return p;
   }
   return candidates[0] ?? null;
 }
@@ -346,6 +352,7 @@ function ensureTask(NAME: string, subcmd: string, desc: string, desired = DEFAUL
       .join(" ");
     const cmd = `${envPrefix ? envPrefix + " " : ""}'${bin}' ${subcmd}`;
     const expectedApiBin = apiBin ? `DIA_MSG_API_BIN='${apiBin.replace(/'/g, "'\\''")}'` : "";
+    const expectedPath = jobPath ? `PATH='${jobPath.replace(/'/g, "'\\''")}'` : "";
 
     let tasks: Record<string, any> = {};
     try { tasks = JSON.parse(readFileSync(join(job.jobRootResolved(), "tasks", "registry.json"), "utf8"))?.tasks || {}; } catch { /* none */ }
@@ -358,6 +365,7 @@ function ensureTask(NAME: string, subcmd: string, desc: string, desired = DEFAUL
       const sameCmd =
         regCmd.includes(subcmd.split(" ")[0] === "msg" ? "msg upkeep" : "collab observe") &&
         regCmd.includes("PATH=") &&
+        (!expectedPath || regCmd.includes(expectedPath)) &&
         (!apiBin || regCmd.includes(expectedApiBin));
       // 注册在但载体丢了（plist / systemd unit / crontab 条目被删）→ 必须重装
       if (sameInterval && sameCmd && carrierPresent(reg, NAME)) {

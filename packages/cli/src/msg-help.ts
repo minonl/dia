@@ -11,7 +11,7 @@ export const MSG_HELP = `dia msg —— 跨会话消息（单一存储：~/.dia/
   dia msg inbox [--unread] [--all] [--expose] [--json]
   dia msg show <id> [--json]
   dia msg status <id> [--json]          # 单条状态 + 时间线（只读）
-  dia msg ack <id> | dia msg reply <id> --body B [--new-thread] | dia msg close <id> --reason R
+  dia msg ack <id> | dia msg reply <id> --body B [--new-thread] [--wake|--no-wake] | dia msg close <id> --reason R
   dia msg deliver <ses_id> <id> [--transport file|tmux|acp|opencode-api] [--wait] [--wake|--no-wake]   # 显式重投（默认异步）
   dia msg trace <id> [--json] | dia msg stats [--since 7d] | dia msg seen <id…>
   dia msg migrate [--dry-run|--apply]   # 旧 ~/.dia/msg → ~/.dia/collab/inbox（默认只报告）

@@ -1118,6 +1118,8 @@ export function status(id: string): MessageStatus {
   // 否则会被误读成「按 kind 决定不唤醒」。
   const apiTried = !!m.api_delivery || evs.some((e) => e.transport === "opencode-api");
   const d = wakeDecisionFor(m);
+  // promote 落盘后即使这次投递失败（api_delivery 还是旧的 kind 记录），顶层也应显示 promote 的唤醒意图
+  const effective = m.promoted_at && m.wake !== false;
   return {
     id: m.id,
     state: m.state,
@@ -1137,8 +1139,8 @@ export function status(id: string): MessageStatus {
     last_error: m.last_error,
     created_at: m.created_at,
     injected_at: m.injected_at,
-    resume: apiTried ? (m.api_delivery?.resume ?? d.wake) : null,
-    wake_by: apiTried ? (m.api_delivery?.wake_by ?? d.by) : null,
+    resume: apiTried ? (effective ? d.wake : (m.api_delivery?.resume ?? d.wake)) : null,
+    wake_by: apiTried ? (effective ? d.by : (m.api_delivery?.wake_by ?? d.by)) : null,
     timeline,
   };
 }
@@ -1407,7 +1409,7 @@ export function reply(
   id: string,
   body: string,
   refs?: Record<string, string>,
-  opts: { newThread?: boolean } = {},
+  opts: { newThread?: boolean; wake?: boolean } = {},
 ): { reply: MessageV2; original: MessageV2 } {
   const idNorm = normalizeSessionId(sessionId);
   return withLock(`reply-${idNorm}-${id}`, () => {
@@ -1436,6 +1438,7 @@ export function reply(
       threadId: full ? undefined : o.thread_id,
       replyTo: o.id,
       hops: full ? 0 : maxHops + 1,
+      wake: opts.wake,
     });
     const original = mutate(idNorm, id, (m) => {
       touchDelivered(m);
@@ -1770,8 +1773,17 @@ export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}
       const wake = wakeDecisionFor(m).wake;
       // 未送达的 escalated 消息：只要还需要唤醒，就继续投到 TTL（升级 ≠ 送达）
       if (TERMINAL.includes(m.state) && !(m.state === "escalated" && wake)) continue;
+      const queuedAge = queuedAgeMs(m);
+      const promote =
+        !wake &&
+        m.wake !== false &&                       // 显式 --no-wake：尊重「别叫醒」
+        promoteAfterMs > 0 &&
+        Number.isFinite(queuedAge) &&
+        queuedAge >= promoteAfterMs &&
+        !m.promoted_at;
       const created = Date.parse(m.created_at);
-      if (wake && Number.isFinite(created) && nowMs - created > ttlMs) {
+      // promote 也是唤醒：超 TTL 就不再唤醒（避免先 promote 一轮、下一轮才 TTL 判死）
+      if ((wake || promote) && Number.isFinite(created) && nowMs - created > ttlMs) {
         exhaustMessage(sid, m, "ttl", ttlMs);
         continue;
       }
@@ -1787,14 +1799,6 @@ export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}
       // 用 retry 锁跳过会让 job 被一个正在 sleep 的 short-retry 饿死（最长 120s），
       // 急消息就又躺死了（P1）。claim 是 O_EXCL 的，拿不到就跳过，两次投递不可能同时发生。
       // 入队超过 promote 窗口仍未被消费 → 强制唤醒一次（否则 notify 只入队，目标空闲时永远不动）
-      const queuedAge = queuedAgeMs(m);
-      const promote =
-        !wake &&
-        m.wake !== false &&                       // 显式 --no-wake：尊重「别叫醒」
-        promoteAfterMs > 0 &&
-        Number.isFinite(queuedAge) &&
-        queuedAge >= promoteAfterMs &&
-        !m.promoted_at;
       let target = m;
       if (promote) {
         const at = now();

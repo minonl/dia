@@ -1,0 +1,54 @@
+{
+  "schema_version": "0.1",
+  "note": "样例结构，非默认内容；status=draft 的条目未经验证不得设为 default",
+  "entries": [
+    {
+      "id": "method.fact-first",
+      "text": "先查事实再定方案；事实带来源与命令输出。",
+      "check": "方案前有现状清单，每条含文件/命令/输出；未查不得断言。",
+      "applies_when": ["S1", "S2"],
+      "detail": null,
+      "variant_of": null,
+      "merged_from": [],
+      "split_from": null,
+      "status": "draft",
+      "version": "0.1",
+      "tokens_est": 36,
+      "evidence_refs": [],
+      "origin_note": null
+    },
+    {
+      "id": "method.self-check",
+      "text": "交人前自查：需求逐条对照、证据齐全、写出最可能被反驳点与复现。",
+      "check": "需求清单每项标 已验证/未覆盖/明确不修；含反例或边界；含反驳点与复现步骤。",
+      "applies_when": ["S4", "S5"],
+      "detail": null,
+      "variant_of": null,
+      "merged_from": [],
+      "split_from": null,
+      "status": "draft",
+      "version": "0.1",
+      "tokens_est": 52,
+      "evidence_refs": [],
+      "origin_note": null
+    }
+  ],
+  "bundles": [
+    {
+      "id": "concise-v0",
+      "status": "draft",
+      "entry_ids": ["method.fact-first", "method.self-check"],
+      "version": "0.1"
+    }
+  ],
+  "model_profiles": [
+    {
+      "id": "baseline-opencode",
+      "provider_model": "example/model",
+      "thinking": null,
+      "params": {},
+      "agent": "yan",
+      "status": "draft"
+    }
+  ]
+}

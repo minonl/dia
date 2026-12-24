@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+（暂无）
+
+## 0.9.1 — 2026-12-24
+
 ### fix(msg): opencode 空闲会话不收 notify / reply 的唤醒修复
 
 - **reply 改为唤醒**：`dia msg reply` 答的是对方的问题，等答复的一方可能已空闲；`kind=reply` 按 kind 规则 `resume:true`

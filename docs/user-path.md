@@ -1,112 +1,144 @@
 # 用户路径（SSOT）
 
-> **状态**：用户路径 SSOT（2026-12-24；**目标形态 + 当前落地双轨**，逐项标状态）。
-> **定位**：回答「一个人或一个 agent 从零到交付一次改动，按什么顺序、在什么环境、用哪套通用流程推进」。
-> **不是**：命令清单（`docs/guide/*` 是参考、`dia capabilities --json` 是机器全表）、不是框架内部设计（`docs/design/*`）、不是外部技能包的功能对齐表。
->
-> **抽象层级（重要）**
-> - 路径按 **活动 / 通用流程（playbook）** 描述，**不按 dia 命令描述**；dia 命令只列在「实现支撑」列并标 `已实现 / 仅设计`。
-> - **目标形态**：每个任务动作都在一个通用流程（playbook）下推进：**判断任务场景（scene）→ 执行时拆分任务 → 选用匹配的通用流程（playbook）→ 按步骤 outcome / 证据 / 停止点推进**。
->   - `scene` = 对任务场景的判断（目标、约束、风险、规则域、所在环境），**不是**匹配算法/关键词；
->   - `playbook` = 可复用的通用流程（如排障 / 缺陷修复 / 特性 / 重构 / 代码评审 / 恢复）；**playbook 资产化目前只到设计（P0 起）**，当前由各 persona 既有规则/场景/工作流代偿（见「当前落地」列）；
->   - 未定名的辅助动作（装配、维护、收束）称「活动/元流程」，不冒充任务 playbook。
-> - **当前落地（现状）**：今天能跑的是 dia 已实现命令 + persona 规则/场景/工作流；表中「仅设计」项**不得**当成现状或写进 README 主路径。
-> - **环境（在哪做）** 每步必写：`终端 shell` / `宿主会话中的 persona`（opencode / dsh）/ `人` / `项目 worktree` / `GitLab·CI` / `发布·验收环境` / `项目验证` / `任务记录·数据根` / `设计管理仓（如有）` / `源仓`。
+> **状态**：用户路径 SSOT v2（2026-12-24）。**主文环境无关**（阶段 / 任务契约 / 证据 / 授权）；具体工具与域流程只在**附录 A（环境实例）**与**附录 B（裁剪矩阵）**出现。
+> **定位**：回答「一个人或一个 agent 从意图到有证据的交付，按什么阶段、依赖哪些环境能力、用什么契约和证据推进」。
+> **不是**：命令清单（`docs/guide/*` 参考；`dia capabilities --json` 只是部分能力索引，非全表，以 `dia --help` / `docs/guide/*` 为准）、框架内部设计（`docs/design/*`）、外部工具功能对齐表。
+> **状态标注**：`已实现` = dia 0.9.0 / 本机当前实测可用；`部分` = 仅部分仓库/场景；`仅设计` = 设计已写未实现；`不可承诺` = 本阶段不提供。
 
-## 0. 角色与环境
+## 0. 抽象层级与可信要求
 
-| 角色 | 说明 | 环境 |
+- **设计层原语**：`场景判断（scene）→ 归一化任务契约（Task Contract）→ 拆分任务并选用匹配的通用流程（playbook）→ 按步骤 outcome/证据/停止点推进`。
+  - `scene` = 对任务场景的判断（目标、约束、风险、归属、环境），不是关键词匹配；
+  - `playbook` = 可复用通用流程；**通用流程资产化目前只到设计（P0 起）**，未定名的辅助动作称「活动」，不冒充 playbook。
+- **每个阶段必须写清**：环境依赖（在哪类环境做）、输入→输出、证据/判据、人边界、失败回退（见 §1）。
+- **本文的「可信」是可检验的，不是口号**：每条完成声明必须能追到 `Task Contract` 的可执行判据与证据（命令/样例/基线对照/独立复核/绑定产物修订号）；证据不足只报「无法判定」；不可逆动作必须授权；门禁不可绕过。
+- **dia 命令只是实现与分发层**：出现在「实现支撑」/附录 A，并标状态，不构成路径抽象。
+
+## 1. 生命周期阶段（主文：环境无关；S0–S6 七阶段 + S7 横切）
+
+| 阶段 | 目的 | 输入 → 输出 | 环境依赖（类别） | 证据 / 完成判据 | 人边界 | 失败 / 回退 |
+|---|---|---|---|---|---|---|
+| **S0 接入与装配**（Ready Envelope） | Agent（模型+过程）就绪：上下文、工具、权限、工作区、能力已探测 | 意图入口 + 环境声明 → Ready Envelope（已配置的上下文/工具/能力探测与降级记录） | 模型、会话基座、工作区/VCS、策略/权限 | 能力探测结果、健康检查；缺失项显式列出（不静默） | 人负责安装/信任/授权；agent 可代跑装配命令 | 依赖缺失 → 标不可用/降级并说明；不可探测 → fail-closed（不假设可用） |
+| **S1 意图归一化**（Intent → Task Contract） | 把人工输入（原话/链接/截图）推理为**足够完备、自洽、可验证**的明确任务 | 原始输入 + 已有上下文/事实 → **Task Contract**（§2；含 `scene` 分类；开放问题带推荐/保留） | 知识/上下文检索；无特殊执行环境 | Contract 通过「可检验」自检：按轻量模式或完整模式所需字段齐全（目标/非目标、验收样例+期望、证据形态、环境依赖、授权、停止点）；**未定项列入开放问题** | 人只回答歧义/价值取舍与授权边界（不逐步替 agent 拆任务） | 信息不足 → 一次一个决策轴问人；不可验证 → 标 `无法判定` 与理由，不硬凑判据 |
+| **S2 策略选择**（Contract → 路线） | 选定通用流程（playbook）、拆分可验证单元、定验证与停止预算 | Task Contract → 路线：playbook（或显式小流程）+ 任务单元 + 验收/TDD 计划 + 预算/停止点 + 环境计划 | 知识/规则；可选历史记录 | 路线能映射到 Contract 的每条验收；每单元有 result/evidence；预算与停止点明确 | 人只在范围/成本/授权变化时介入 | 无匹配流程 → 设计显式小流程（记录步骤/判据）或停；同前提失败 2 次 → 换前提，不空转重试 |
+| **S3 隔离执行**（Isolated Execution） | 在隔离工作区按小单元实现，先验证失败再修（TDD/红绿） | 路线 + 工作区 → 小步产物（改动/文件/脚本等）+ 单元级检查结果 | 本地工作区/VCS、迭代/调试环境；可选远程/云执行 | 单元级命令+输出；改动范围与 Contract 一致；隔离记录（写域/claim） | 仅不可逆动作/授权点需人；常规实现不靠人逐步介入 | 单元失败 → 回滚该单元/修正；范围溢出 → 停回 S1/S2；无隔离环境 → 显式降级并记录 |
+| **S4 验证与证据**（Verification & Evidence） | 证明满足 Contract，且证据可复核 | 产物 + 修订标识 → 证据包：自动检查、基线对照、独立复核三态（通过/不通过/无法判定）、残余风险 | 测试/调试环境、证据存储；独立复核（不同上下文/模型，若能力具备） | 可执行判据 + 实际输出/退出码；失败项基线对照；证据绑定产物修订（commit/diff/hash）；独立复核不通过则不得过 | 人工复核只按策略/风险等级要求（或不可逆）；不以「人觉得行」代替证据 | 失败 → 修复循环；无法判定 ≠ 通过；证据不足 → 不宣称完成；风险不可接受 → 停/回 S1 |
+| **S5 交付与发布**（Delivery / Release） | 把已验证产物交到**项目声明的下一环境/通道** | 证据包 + 端点/交付物类型 → 交付结果（evidence / 工作区提交 / 推送分支 / 可评审变更 / 合并 / 正式版本发布或部署） | 本地 VCS / 远程协作平台 / 版本或部署环境 | 交付记录与产物修订一致；CI/门禁结果；合并/发布/部署有单独授权记录 | 合并、发布、部署、外发等不可逆/越权动作须人授权 | 门禁/CI 失败 → 修复或保持不动；发布异常 → 回滚/止血；未授权 → 停在该阶段之前 |
+| **S6 收束与沉淀**（Closure） | 结束任务并让知识/证据可追溯 | 交付结果 → 清理记录、项目知识/决策回写、度量（人工介入次数/证据覆盖） | 工作区/VCS、知识库、证据存储 | 隔离资源清理确认；知识回写无则显式「无」；证据可追溯 | 通常无人；需要确认时显式提出 | 清理失败（未并入/有改动）→ 保留并报告；不 `force` 删除 |
+| **S7 维护**（横切） | 保持环境与知识/规则健康 | 定期检查 → 漂移/陈旧/降级清单 | 环境探测、知识索引、依赖 | 漂移/过期项可见且有处理建议；可回滚版本 | 维护者 | 检查失败 → 按建议修；不可修 → 标降级并记录 |
+
+> 注：S0/S1 是**支撑活动/元流程**，S7 是**横切维护**，**任务执行（S2–S4）按选定通用流程（playbook）推进**；S5 交付与 S6 收束按项目策略声明（S5 不固定为某一种评审/合并机制）。
+
+## 2. Task Contract（归一化任务契约）
+
+**作用**：把人工输入变成「足够完备、可验证，或显式标为 `无法判定`」的中间目标，后续每一步都以它为唯一标准；**它不绑定任何工具/命令**。
+
+| 字段 | 含义 | 轻量模式（小任务） |
 |---|---|---|
-| **人（需求方/评审人/授权人）** | 提需求、确认设计、批准外发/发布/合并、验收 | 对话窗口 / 钉钉 / GitLab / 发布平台 |
-| **Agent（persona）** | 工作域 `yan` 或个人域 `dabo`；承载身份、规则、流程编排、域知识 | **宿主会话**（opencode：有子 agent/斜杠命令；dsh：无子 agent，降级显式标注） |
-| **dia 控制面** | 确定性 CLI：装/渲染、知识索引、worktree、审计、消息、调度；**不是 agent、不存业务数据** | **终端 shell**（人或 agent 调用） |
-| **项目 / 外部系统** | 项目仓（项目规则/验证）、GitLab+CI、发布环境、设计管理仓（如有） | 项目 worktree / GitLab / 线上 |
+| `scene` | 场景判断：目标 / 约束 / 风险 / 归属 / 环境（决定选用 playbook 与裁剪） | 必填（可简） |
+| `goal` / `non_goals` | 目标 / 明确不做什么（防范围外溢） | 必填（non_goals 可空但显式） |
+| `context` / `constraints` | 已知事实、来源与约束（来源标注：原文/现状/推断） | 可从简，但来源要可追 |
+| `deliverable_type` | script / library / service / app / doc / research / config …（决定验收与交付形态） | 必填 |
+| `env_deps` | 需要哪些环境能力（模型/会话/工作区/调试/远程/发布）及降级 | 必填（可空=无额外依赖） |
+| `acceptance` | 可执行判据 + 样例与期望值（含反例/边界），或明确的 `无法判定` 条件 | **必填**（最少 1 条可观察判据） |
+| `evidence` | 证据形态（命令+输出/退出码/截图/数据面差额/对照基线；绑定修订；分级随 schema 定义） | **必填**（至少记录判据与结果） |
+| `tdd_plan` | 验证计划（先失败用例/先复现→修→复跑；适合时） | 可选（非代码类可无） |
+| `budget` / `stop_points` | 轮次/时间/成本上限与停止点（同前提 2 次失败换前提；范围/成本/授权变化问人） | 必填（可给最小默认） |
+| `authorization` | 需要人授权的动作（不可逆/外发/合并/发布/删数据等） | 必填（无则显式「无」） |
+| `open_questions` | 未定项 + 推荐默认（不阻塞开工时写推荐；阻塞项留给用户） | 可空 |
+| `rollback` | 失败/中止时如何恢复到上一个可验证状态 | 可空（默认保留原状态） |
 
-## 1. Golden Path：从一句话需求到可验收交付（+ 维护）
+- **轻量模式**：小任务可只保留 `scene / goal / non_goals（可空但显式）/ deliverable_type / acceptance / evidence / stop_points / authorization / env_deps`（9 项）；**不得跳过验收与证据概念**。
+- **与现有物的关系**：对齐结论/brief（如通用模式中的「结果 / 约束 / 委派选择 / 未答问题保留推荐」）、域内设计文档/spec、任务台账/判据、团队验收包、需求 DoR/DoD 是 Contract 的**简化形态或域派生/承载**；目前它们字段与证据格式不统一，**机器可读 Task Contract schema 尚未实现（仅设计）**。
+- **机器可读缺口（仅设计）**：deliverable_type / endpoint / non_goals / 约束来源 / acceptance 样例+期望 / judge 或 probe / 证据哈希（修订号/diff/log/对照）/ 独立复核（session 与 model ≠ 作者）/ 预算与停止点。
 
-> 每一行：**活动（设计层）→ 谁·环境 → 目标通用流程（playbook，设计）→ 当前落地（现状）→ 产出/判据 → 实现支撑（状态）→ 失败/回退**。
-> 状态：`已实现` = dia 0.9.0 实测可用；`部分` = 仅部分仓库/场景；`仅设计` = 设计已写未实现。
+## 3. 环境生命周期依赖（参考模型；不是必经顺序）
 
-| # | 活动（设计层） | 谁 · 环境 | 目标通用流程（设计） | 当前落地（现状） | 产出 / 判据 | 实现支撑（状态） | 失败 / 回退 |
-|---|---|---|---|---|---|---|---|
-| 0 | **装配**：装 dia、装 persona/kit、自检 | 人（agent 也可代跑） · **终端 shell** | 元流程：环境装配（非任务 playbook） | 终端命令 + persona 安装 | 安装成功；`doctor` 无 fail（warn 可接受） | `npm i -g @minonl/dia --allow-scripts=@minonl/dia` → `dia postinstall` → `dia doctor`；`dia persona add <id> --from …` → `dia persona default <id>`（**已实现**） | 看 `doctor` 建议；失败按提示重装/回滚版本（`dia persona use <id>@<旧版本>` 已实现） |
-| 1 | **进入工作环境**：打开目标项目宿主会话，确认身份/规则就绪 | Agent · **宿主会话**（opencode/dsh） | 会话接入（非任务 playbook） | persona 自动加载 + 项目规则 | 身份已知；persona/项目规则已加载；未读已看 | persona 渲染（**已实现**）；`dia whoami`、`dia in`、`dia guide`（**已实现**） | 规则/persona 未加载 → 重渲染 `dia persona render --check`（已实现）或问用户；切 persona 重开会话 |
-| 2 | **判断任务场景（scene）**：读需求全文/截图/链接，判断目标、约束、风险、归属、是否改代码/只读/跨仓 | Agent · **宿主会话** | 接单与场景判断（路由活动） | persona 规则 + 场景契约/知识检索 | 一句话复述目标 + 场景结论（类型/风险/约束/归属）+ 是否缺信息需问人 | yan：`dia --persona yan kb scene <ID>` / `dia --persona yan scene <ID>`（**已实现**，yan 域命令；dabo 无 scene）；通用检索 `dia kb query/search`（**已实现**）；提问工具/对话（**已实现**） | 信息不足 → 问用户（一次一个决策轴）；无匹配场景 → 按 persona 规则只读/停下问人 |
-| 3 | **拆分任务 + 选通用流程（playbook）**：拆成可验证小单元；选匹配流程；写停止点与门禁 | Agent · **宿主会话** | **选定 playbook 并按步骤推进**（设计清单：investigation / bug-fix / feature / refactor / code-review / eval / recovery 等；当前 P0 仅 recovery 有设计、其余未资产化） | persona AGENTS/scenes/workflows 路由 + 宿主 todo/任务记录 | 任务拆解清单（todo）；选定流程/停止点；长任务登记工作线；不可逆门禁明确 | 通用 playbook 资产/路由（**仅设计**）；宿主 todo/编号列表（**已实现**，dsh 有 dsh-tool-todo；无 todo 工具用编号列表）；长任务 `dia wb track open/stage/next`（**已实现**） | 无匹配 playbook → 按当前规则轻量执行（单步/单文件/无外溢），或停下问用户；不硬套重流程 |
-| 4 | **设计对齐（如需）**：改行为/接口/流程/UI 前出设计/方案，请人确认 | Agent 起草 → 人确认 · **宿主会话 + 人**（设计文档在工作区） | 设计门禁（feature/refactor 等 playbook 的靠前步骤；资产化仅设计） | 现有交付流程：设计文档/方案 + 人确认 | 设计文档/spec（含流程/边界/异常/迁移，UI 对 mockup/PD）；**设计确认门（人）**：人确认后才进实现 | 设计文档规则/模板（**已实现**，按域规则）；文档打开供评审（平台默认方式）；确认记录（对话/工作单，**已实现**） | 人未确认 → 停在设计，不进入实现；需求变更 → 回步骤 2 重判场景 |
-| 5 | **开工隔离**：建 worktree（基于最新主分支）；并行时认领写域；确认合并通道 | Agent 调终端 · **项目 worktree** | 隔离步骤（变更交付类 playbook；资产化仅设计） | 现有规则：worktree 隔离 + claim + 合并通道路由 | worktree 就绪、依赖真装、作用域/认领声明；合并通道已知 | `dia wt create <repo> <feature> --install`、`dia wt route/check/status`（**已实现**）；`dia claim <path> --lease exclusive|shared --reason`（**已实现**；shared 需 reason，exclusive 冲突拒） | 创建失败/冲突 → 报告/等待；**不要**在主工作区直接改；不绕过 claim/合并门禁 |
-| 6 | **执行小单元**：实现/修改 + 单元自测；必要时委托独立子 agent | Agent（含 opencode 子 agent） · **项目 worktree** | 对应任务 playbook 的执行步骤（bug-fix/feature/refactor/…；资产化仅设计） | persona 交付流程 + git + 项目构建/测试；宿主 subagent（opencode） | 每单元小步提交；改动范围与设计一致；单元测试/编译结果 | git/构建/测试（**已实现**，项目自带）；opencode 子 agent（**已实现**，dabo/宿主支持）；委托协议/独立 reviewer 规范（**仅设计**）；dsh 无子 agent → 主 agent 自做并标降级 | 单元失败 → 修复或回滚；范围超出设计 → 停下回步骤 4；dsh 不假装已委托 |
-| 7 | **验证与独立验收**：自动化检查 + 失败基线对照 + 独立 reviewer/verifier 复跑（三态）+ 证据落档 | Agent/独立 verifier · **项目 worktree**（跑验证）· **任务记录·数据根**（落证据）；项目验证环境（若配 verify） | 验证/验收流程（verify/acceptance；资产化仅设计） | 项目测试/CI 门禁 + 独立验收（现有 team/verifier 做法） | 命令+输出+退出码+基线对照；三态（通过/不通过/无法判定）；证据记录 | lint/typecheck/test/e2e（**已实现**，项目自带）；`dia team run/gate/accept`（**部分已实现**，见 `team-automation.md`）；独立 reviewer/verifier 规范（**仅设计**）；`verify-<app>` 项目验证、evidence/attestation（**仅设计**） | 失败 → 回步骤 6 修；基线红 → 标 pre-existing；判不了 → 「无法判定」不当通过；无标准 verify → 用现有测试+人工判据并明示缺口 |
-| 8 | **交付 MR + 评审 + 合并**：推送分支、开 MR、自审、请评审、按仓库通道合并 | Agent · **GitLab + CI**；人 · **MR 评审/合并授权** | 交付/评审/合并流程（open-pr / code-review / merge；资产化仅设计） | 现有规则：MR 流程 + 评审 + 合并通道（个人层/组织仓） | MR 描述含验证证据；CI 绿；评审结论；合并记录（reviewed sha） | `glab`/CI（**已实现**）；`yan-mr`（**部分/域实现**）；独立评审（**部分已实现/仅设计**）；合并按仓库策略：自有 MR 个人层自动验收+独立 review 后可自合（**已定规则**）；组织/他人 MR 按仓规则（如 LGTM/通道）；**仓库硬门禁/安全 > personal > domain** | CI 红 → 修/基线对照；需 rebase → 更新；门禁未满足 → 停，不绕过；他人 MR 不代为合并 |
-| 9 | **发布与线上验收** | 人 + Agent · **发布平台/发布·验收环境** | 发布验证流程（release-verify；资产化仅设计） | 仓库发布流程（工单/人工点/发布后核验） | 发布记录/工单；线上产物与预期一致；功能验收证据；回滚方案 | 发布脚本/CI job（**已实现**，按仓库）；`create.infra` 等**发布按钮必须人点**；发布后核验脚本（**部分实现**）；项目 verify（**仅设计**） | 线上异常 → 止血/回滚；发布未生效 → 查 CDN/构建；不可逆发布必须人确认 |
-| 10 | **收束与沉淀**：清理现场、项目知识/文档更新、移走一次性原件、证据上报 | Agent · **项目 worktree / 项目知识 / 任务记录 / 设计管理仓（如有）** | 收束流程（closure；资产化仅设计，当前为规则化活动） | 现有规则：清理 + 沉淀 + 无原始过程文档 | worktree/分支清理；项目知识提交；一次性原件移除；状态由证据派生（不手写） | `dia wt clean`（**已实现**）；项目知识/设计文档（**已实现**流程）；`dia wb track close`（**已实现**）；设计管理仓证据上报（按仓，**仅设计/人工**） | 清理失败（未合并/有改动）→ 保留并报告；不私自 `force` 删除 |
-| 11 | **维护与进化**：升级、知识复审、验证漂移、规则修订、本地开发 | 人/Agent · **终端 shell / 宿主会话 / 源仓** | 维护活动（非任务 playbook） | 现有命令 + 规则/知识维护流程 | doctor/persona 校验通过；知识复审；版本可回滚 | `dia doctor`、`dia persona check/update/render --check`、`dia kb review`、`dia update`（**已实现**）；`verify drift`、evidence/lease（**仅设计**）；本地 Verdaccio dev 流程（**维护者实践**，设计稿见 `design/local-dev-verdaccio.md`，不进用户主路径） | doctor fail → 按建议修；升级异常 → `dia persona use <旧版本>` 回滚 |
+> 这些是「agent = 模型 + 过程」能够运行的**能力依赖层**；按任务裁剪（见附录 B），由 `dia` / persona / kit / project 各自声明与配置，能力探测失败的降级必须显式。
 
-### 1.1 Agent 最短路径（按设计层活动/playbook 描述）
-
-```
-(宿主会话) 读未读 / 读 persona + 项目规则
-  → 判断任务场景（scene：目标/约束/风险/归属/环境）
-  → 拆分任务 + 选用匹配的通用流程（playbook：如排障/缺陷修复/特性/评审/恢复）+ 定停止点
-  → [需确认] 设计对齐 → 人确认（设计确认门）
-  → worktree 隔离 → 按 playbook 步骤执行小单元（可委托子 agent）
-  → 自动化验证 + 独立 verifier 三态 + 证据
-  → MR/评审/合并（按仓库策略）→ 发布验收（人点）→ 收束/沉淀
-  → 维护：doctor / persona check / kb review
-```
-- **每个任务动作都有流程**：单步小改也按活动顺序走（判场景 → 小单元 → 验证 → 交付/回退），不等于无流程。
-- **人只在不/可逆门禁介入**：设计确认（人，设计阶段）、外发确认、发布点击、合并授权（按仓库策略）；不替人做决定，不自动执行不可逆动作。
-- 子 agent / 并行不是路径前置条件：只作为某一步的可选执行手段（`swarm/arena/interrogate` 等**不进主路径**，延后见 §5）。
-
-### 1.2 分支与降级（边界）
-
-| 情况 | 行为 |
-|---|---|
-| **dsh 宿主**（无子 agent/斜杠命令） | 由主 agent 自做；自动化可走 `dia team --dsh`（部分实现）；回复显式标降级（不假装委托）；无 todo 工具时用编号列表/任务记录 |
-| **dabo 个人域** | 同一通用路径**裁剪**：通常无 GitLab MR/CI/正式发布/设计管理仓；以本地实现/验证/本地提交/收束为主；不套组织流程；域规则见 dabo AGENTS |
-| **merge/直推授权** | 按仓库策略：自有 MR 走个人层（自动验收 + 独立 review 后 owner 自合，不要求人工 LGTM）；组织仓/他人 MR 按仓规则（如 LGTM/通道）；**仓库硬门禁/安全红线优先**；不可自动越权 |
-| **无项目 verify/标准判据** | 用项目现有测试 + 明确的人工判据；三态允许「无法判定」，**不得当通过**；补判据属任务一部分 |
-| **人不在场 / 门禁未满足** | 停下排队并留状态（任务记录/工作线）；不绕过门禁；不可逆动作不做 |
-| **失败/回滚** | 每步见上表「失败/回退」；修复或回滚到上一个可验证状态；无法判定如实报告 |
-
-## 2. README 层 SSOT 分工（写什么 / 不写什么）
-
-| 文件 | 角色 | 内容（写） | 不写（避免重复/漂移） |
+| 层 | 需要可配置/可探测的能力 | 归属 / 配置入口 | 降级 / 失败 |
 |---|---|---|---|
-| **`README.md`（本仓）** | 第一入口（首屏可读完） | 定位一句；**最快 3 条命令**；最短 golden path 摘要（指向本文）；`docs/guide` / `capabilities` 查询方式；卸载/更新放折叠区 | 设计细节（`lease`/`attestation`/层级模型）、外部技能包功能清单、全量命令表直接铺首屏（生成命令表折叠） |
-| **`docs/user-path.md`（本文）** | **用户路径 SSOT** | 角色/环境、目标形态 vs 当前落地双轨、每步判据/状态/失败回退、分支降级、README 分工、验收 | 具体 flags（去 guide）、未实现实现细节（标仅设计即可） |
-| **`docs/guide/*` / `capabilities --json`** | 命令参考 / 机器全表 | 用法、何时用、副作用（read/write/external） | 用户路径/产品定位 |
-| **域 README（工作域/个人域 persona 仓）** | 域入口 | 身份；如何用 dia 装；域命令/域知识入口；本域路径差异；指出通用路径 SSOT（合入后链接） | 重复 dia 安装原理/框架设计；把仅设计写成现状 |
-| **项目 `AGENTS.md`** | 项目规则 | 本仓事实/命令/验证/边界；指向 `dia guide` | 框架安装、产品用户路径 |
-| **`docs/design/*`** | 内部设计 | 设计/取舍/阶段/验收；状态明确 `designed/implemented` | 进入第一屏 README；未实现项当现状 |
-| **`docs/overview.md` / `vision.md`** | 历史快照 / 方向 | 明确日期与「是否为现状」；过时加横幅 | 与 user-path 冲突不修正也不标记 |
-| **persona `AGENTS.md`** | 运行期行为 | 身份、规则、工作方式（给 agent 读） | 作为人类入门教程 |
+| **L1 模型（LLM）** | 模型/provider、上下文/输出、工具调用、成本/预算；多模型角色可选 | 宿主/模型 provider 配置（`leyan-model-sync` 等）；角色→模型映射（**仅设计**） | 能力不足/不可用 → 换可用模型或标降级；不假设 |
+| **L2 会话基座（harness）** | 会话生命周期、上下文、工具调用、待办/计划、子 agent、权限钩子、恢复/压缩 | opencode / dsh profile 渲染（`dia persona render`；**已实现**）；能力探测 | **按 profile 探测**：capability 不同就按实际降级（如无子 agent → 主 agent 自做并记录）；不得一概假设 |
+| **L3 本地工作区/VCS** | 本地 Git、隔离工作区（worktree/临时目录）、提交、写域认领、守卫 | `dia wt` / `dia claim`（**已实现**）；无 VCS 目录 | 无远程/无 Git → 普通隔离目录或临时快照，endpoint 降为本地证据/本地提交；写域冲突 → 停止/协调 |
+| **L4 远程协作** | 远程版本库、评审/合并通道、CI、保护规则 | GitLab/GitHub（glab/gh）等；**dia 不管理 CI**；项目声明通道 | 无远程 → 本地交付；远程不可用/无权限 → 停并报告，不绕过门禁 |
+| **L5 迭代/调试环境** | 运行时、SDK/包管理、测试框架、浏览器/调试器、容器/VM、项目验证 | 项目自身工具链；项目 `verify-<app>`（**仅设计**）；kit 模板（**仅设计**） | 缺验证环境 → mock/人工判据并标 `无法判定`；不把未验当通过 |
+| **L6 远程/云执行** | 远程机/云 agent 执行任务的能力（可选） | 外部运行环境与连接方式（由项目/kit/persona 选 provider；**编排仅设计**） | 不可达/不支持 → 本地执行；不能承诺未具备的云/VM 能力 |
+| **L7 版本发布 / 部署** | 版本发布（包/脚本的正式版本、预发布）或部署上线（服务/UI/数据到目标环境）、回滚 | 项目发布/部署流程与平台（人工授权点击）；`dia job`/服务托管（按需） | 无发布环境 → 停在可评审交付；发布失败 → 回滚/保留旧版本；不可逆需授权 |
+| **L8 横切（身份/权限/审计/预算/证据）** | 身份、权限、审计哈希链、冻结/守卫、凭据/预算、证据/凭据存储 | `dia audit/freeze/guard/run/env`（**已实现**）；policy/attest/lease/verify（**仅设计**） | 身份不可验证/无审计 → fail-closed 或标降级；不以自报代替审批 |
 
-**README 第一屏目标**：定位一句 → **最快 3 条命令（安装 → `dia postinstall` → `dia doctor`）** → 「第一次交付：看 `docs/user-path.md` →」→ 查命令 `dia guide` / `dia capabilities --json` → 更新/卸载折叠。禁止机制术语作为卖点。
+**边界**：`dia` 管 persona/kit 渲染、知识、环境声明、权限/钩子配置等控制面；**不管**模型 provider 本身、MCP、CI、IDE、浏览器、VM 编排。v2 不承诺签名身份、默认形式化验证、Cursor cloud / 外部云 VM 编排、Windows 等当前未具备能力。
 
-## 3. 实现 vs 设计（避免 README 写错现状）
+## 4. 交付形态、Endpoint 与验收语义
 
-**已实现 / 当前可用**：dia 安装/`postinstall`/`doctor`、`persona` 安装/渲染/校验/切换/`check`/`update`、`kb` 索引/查询/场景（场景为域命令，yan）/`lint`/`get`/`path`、`wt` create/check/status/route/clean/scope、`claim`（含 `--lease exclusive|shared`）、`wb track`、`msg`/`in`/`out`/`collab`、`audit`/`freeze`/`guard`/`run`、`task`、`team`（部分）、`job`、`guide`/`capabilities`。
-**仅设计（不得写进 README 主路径）**：通用 playbook 资产/路由/执行、`resolve/policy/attest/lease`、`.dia/project.json` + 项目 `verify-<app>`、模型角色 overlay、委托/`swarm/arena/interrogate`、自主循环/评估、`verify drift`。
-**维护者实践（非用户主路径）**：本地 Verdaccio 开发流程见 `design/local-dev-verdaccio.md`（设计稿状态；本机已实测 dev-publish）。
+- **评审不是固定 MR/PR**：评审/审查是**验证与授权的形态之一**（可以是自动判据、独立 reviewer/verifier、人工评审、多模型面板等）；具体通道由项目声明。
+- **交付物类型决定发布语义**：`script / library / package` 讲**版本发布**（预发布/正式版本，避免「主版本」歧义——semver major 另有所指）；`service / app / UI` 讲**部署到目标环境**；`doc / research` 以文档/证据为终点；**不要笼统写「线上」**。
+- **Endpoint 档位（6 档）**（按项目能力给默认；合并/发布/部署需单独授权）：
+  `evidence`（只读结论+证据）｜`local change`（隔离工作区/本地提交）｜`pushed branch` ｜`reviewable change`（项目声明形态：PR/MR/patch/评审包）｜`merge`（需授权）｜`release/deploy`（版本发布或部署；需授权）。
+  **无远程默认** = 本地证据/本地提交；有远程时默认 = 可评审变更（或按项目声明）；**合并永不隐含在自动交付里**。
 
-## 4. 验收判据（防止偏离目标）
+## 5. 多 agent / 团队协作（可选执行手段，不是路径前置）
 
-1. 新人/新 agent 只读 `README.md` + 宿主/项目 `AGENTS.md`，能完成 1 个真实小任务（改动+验证+交付），不需要先读 `docs/design/*`；
-2. README 首屏最快可跑路径 **≤3 条命令**；生成命令表折叠；`dia --help` ≤1 屏（或明确 `dia guide` 为第一入口）；
-3. 首次任务因「不知道下一步」的人工干预 **≤1**（门禁性确认不算）；
-4. README 中机制术语（`lease` / `attestation` / `R-G-P` / 四层 / 外部技能包名）出现次数 = **0**；
-5. 主路径不出现「仅设计」命令；每个路径步骤都写明 **环境 / 所属流程（目标） / 当前落地 / 产出判据 / 失败回退**；
-6. 每个路径步骤都能回答「在哪个环境、属于哪个流程、失败怎么办」。
+- 允许在 **S3（执行）** 把独立可验证子单元委托给子 agent/成员；在 **S4（验证）** 用独立 reviewer/verifier（不同上下文/模型若可用）复核。
+- **隔离与收敛**：每个写者独立工作区/写域（worktree/claim）；收敛以 **Task Contract 的验收 + 独立复核/证据**为 oracle，不按多数投票，不降低证据门槛。
+- **延后（明确不做）**：`swarm` / `arena` / `interrogate` / agent fleet / 软件工厂 / 预算调度不进用户路径步骤；待单线路径跑通 ≥20 个真实任务且某一步被阻断时，再按缺口评估。任何 harness 缺子 agent 能力时按 L2 显式降级。
 
-## 5. 不做 / 延后（防功能拉平）
+## 6. 人的边界与不可逆授权
 
-- **不按外部技能包的功能清单拉平**：25 个 playbook 全量、principles 全量、`swarm/arena/interrogate/role-model/autonomy/eval/workshop` 等不进用户路径；
-- 仅当单线路径跑通 ≥20 个真实任务且某一步被阻断时，才按「该步缺什么」评估引入（缺口 → 小设计 → 验证）；
-- 内部设计（`docs/design/*`）作为参考保留，但**不先扩写编排大全**；先 `user-path.md` → README quickstart → 缺口表 → 3 个改动。
+- 人只负责：**意图里的歧义/价值取舍、范围/成本/授权变更、不可逆动作授权**（外发、合并、发布/部署、删除数据、force-push 等）、策略要求的高风险复核。
+- 常规可重复执行不依赖人逐步介入（目标是消除人工吞吐瓶颈）；但**授权与门禁不得由自动化绕过**。
+- 机器可复核的优先给机器判据；不可机判的写明「无法判定」与所需人工裁决，不伪装成通过。
 
-## 6. 参考
+## 7. 现状 vs 设计 vs 不可承诺（写 README/文档必须遵守）
 
-- 内部设计与现状：`docs/design/layer-policy.md`、`docs/design/command-ia.md`、`docs/design/local-dev-verdaccio.md`、`docs/team-automation.md`、`docs/status.md`
-- 命令与机器能力：`docs/guide/*`、`dia capabilities --json`
-- 域入口：工作域 `yan-agent` README / 个人域 `dabo-agent` README（非本公开仓）
+- **已实现 / 当前可用**：dia 安装/`postinstall`/`doctor`、`persona` 安装/渲染/校验/切换/`check`/`update`、`kb` 索引/查询/`lint`/`get`/`path`（`scene`/`baseline` 是 yan 域命令：`dia --persona yan kb scene|baseline`，非 dia 核心）、`wt` create/check/status/route/clean/scope、`claim`（`--lease exclusive|shared`）、`wb track`、`msg`/`in`/`out`/`collab`、`audit`/`freeze`/`guard`/`run`、`task`、`team`（部分）、`job`、`service`（add/remove/list/show/verify/health）、`guide`/`capabilities`（部分能力索引，非全表）；`dia audit verify --chain` 哈希链、`wt` pre-push 守卫、`team gate`、`kb lint`（核心）/`kb baseline`（yan 域）。
+- **仅设计**：通用 playbook 资产/路由/执行、`resolve/policy/attest/lease/verify`、`.dia/project.json` + 项目 `verify-<app>`、模型角色映射、委托/多 agent 规范与编排、自主循环/评估、`verify drift`、`--i-am-human` 交互确认、签名凭据。
+- **不可承诺**：密码学身份签名、默认形式化验证、Cursor cloud / exe.dev / 远程 VM 编排、Windows、未在本机安装的工具。
+- **维护者实践（非用户主路径）**：本地 Verdaccio 开发流程（设计稿状态，见 `design/local-dev-verdaccio.md`）。
+
+## 8. README 层与验收（防偏离）
+
+- **README 层分工**：`README.md`（第一入口，首屏 3 条最快命令 + 指向本文 + 查命令方式）；本文（用户路径 SSOT）；`docs/guide/*` + `dia --help`（命令参考；`capabilities --json` 仅部分能力索引）；域 README（域入口与域差异）；项目 AGENTS（本仓规则）；`docs/design/*`（内部设计，状态必须标注）；`overview/vision`（历史/方向，不冒充现状）。
+- **验收判据**：
+  1. 新人/新 agent 只读 README + 宿主/项目规则能完成 1 个真实小任务（不需要先读 `docs/design/*`）；
+  2. README 首屏最快路径 ≤3 条命令；生成命令表折叠；`dia --help` ≤1 屏或明确 `dia guide` 入口；
+  3. 首次任务因「不知道下一步」的人工介入 ≤1（门禁性确认不算）；
+  4. README 不把内部机制/外部功能清单当卖点（内部术语出现 = 0）；
+  5. 主路径不出现「仅设计」命令；每阶段/步骤都有环境、判据、状态、失败回退；
+  6. **裁剪自检**：附录 B 的 11 类任务样例都能映射到阶段/依赖并给出跳过/降级依据；只读任务不被强迫产出 VCS/部署物；本地一次性脚本不要求远程/发布。
+- **不做 / 延后**：不按外部工具功能清单拉平；不写死某一种评审/合并/发布形态；不把未验证机制当必经步骤；高可信只按可检验机制（判据/证据/基线对照/独立复核/授权/隔离/停止条件）定义，不用口号替代。
+
+## 附录 A：当前环境实例（非抽象层；按本机实测）
+
+| 依赖层 | 当前实例（2026-12-24 实测） | 状态/备注 |
+|---|---|---|
+| L1 模型 | opencode：leyantech 网关 9 模型（默认 deepseek-v4.1-flash）；dsh（yan profile）实测 provider=deepseek-official、model=deepseek-flash（`--dump-config`）；`~/.dsh/settings.yaml.imported` 的 leyantech/v4-flash 是旧导入记录、当前未生效；`dia price` 仅 2 项实价 | provider 由模型同步工具维护，**dia 不管理 provider**；角色模型表仅设计 |
+| L2 会话基座 | opencode 2.6.7（session/acp/machine）；dsh 0.2.1-rc.2；**能力按 profile**：yan profile 有 subagent(spawn/fork)/todo/plan/compaction；dabo profile 有 tool-bash/tool-fs/tool-fs-search/tool-skill，缺 subagent/todo/plan/compaction | 不笼统说 dsh 无子 agent；探测后按实际能力降级 |
+| L3 本地 VCS | git、`dia wt`（create/check/status/route/clean/scope）、`dia claim --lease exclusive|shared`、pre-push 守卫 | 已实现；无 VCS 时本地目录/证据 |
+| L4 远程协作 | GitLab（glab）/ GitHub（gh）、CI 门禁、MR/PR | 按仓配置；dia 不改 CI；GitHub 主分支保护/checks 需守 |
+| L5 迭代调试 | Node/Bun/pnpm、Playwright 缓存、项目 e2e（如 hummus e2e）；本机有 podman、无 docker/VM；pytest 未装 | 项目自带工具链；通用 verify-<app> 仅设计 |
+| L6 远程/云执行 | levm ssh 可达；exe.dev DNS 不可达；本机无 Cursor | 仅可选实践；不承诺云/VM 编排 |
+| L7 版本发布/部署 | create.infra 发布按钮（人工点击）+ 发布核验（部分仓）；launchd/`dia job`（部分）；`dia service` 已实现（add/remove/list/show/verify/health；当前无服务注册） | 版本发布 vs 部署按交付物区分；人工授权 |
+| L8 横切 | `dia audit` 哈希链（实测 `audit verify --chain` ok）、freeze/guard、wt pre-push、team gate、`kb lint`（核心）/`kb baseline`（yan 域，127 docs/342k tokens/覆盖85/断链4） | attest/lease/policy/resolve/verify 仅设计；签名身份/形式化工具不可承诺；`--i-am-human` 目前仅 flag 存在性检查 |
+
+## 附录 B：裁剪矩阵（任务类型 × 阶段/环境）
+
+| 任务类型 | 走哪些阶段 | 可跳过/降级（依据） | 默认 endpoint / 产物 |
+|---|---|---|---|
+| 本地一次性脚本 | S0–S4 + S5(本地) | 无远程 L4、无部署 L7；可用临时目录代替 VCS | 本地文件/本地提交 + 运行输出 |
+| 无 VCS 目录的脚本/实验 | S0–S2 + S3(临时目录) + S4 | 跳过 L3 Git/L4 远程/L7 部署；以临时目录或快照隔离，不需 commit | 本地文件 + 运行输出/证据 |
+| 只读调查/根因定位/调研 | S0–S2 + S4 | 无 S3 改码、无 L3/L4/L7；产出引用证据 | `evidence`（解释+来源+缺口） |
+| 缺陷修复 | S0–S5（TDD 红→绿；成功标准=复现场景通过） | 可无远程/无部署（按仓） | 可评审变更/本地提交 + 失败→通过输出 |
+| 特性 / 重构 | 全阶段（按项目） | 无远程→本地交付；无 verify→项目测试+人工判据 | 可评审变更 + 证据包 |
+| UI 视觉/交互对齐 | S0–S4(+S5) | 人判为主；可跳过 TDD，保留截图/对照/可访问性证据 | 可评审变更 + 对照证据 |
+| 生产/服务事故 | S0–S1 快速止血 → 回滚/隔离 → 事后 S3–S6 | **先止血/回滚再修复**，不先追求 TDD 前向；需人授权操作 | 止血/回滚记录 + 根因证据 + 后续修复 |
+| 文档/研究 | S0–S2 + S4(+S5) | 无 S3 运行时代码、无 L5/L6/L7 | 文档/证据结论 |
+| 纯发布/版本推进 | S0 + S4(已有产物核验) + S5 | 无 S1–S3 迭代；需要人授权发布/部署 | 正式版本发布或部署记录 + 核验证据 |
+| 跨仓迁移 | S0–S5 多仓 | 需 L3 多工作区/写域隔离与顺序；可按批拆分 | 分仓可评审变更 + 顺序/回滚证据 |
+| 个人域琐事（dabo） | S0–S2 + S4(+S5 本地) | 裁掉 L4 远程/L7 部署；按个人规则 | 本地变更/证据 |
+
+## 参考
+
+- 内部设计：`docs/design/layer-policy.md`、`docs/design/command-ia.md`、`docs/design/local-dev-verdaccio.md`、`docs/team-automation.md`、`docs/status.md`
+- 命令/能力：`docs/guide/*`、`dia --help`（`dia capabilities --json` 为部分能力索引）
+- 域入口：工作域 / 个人域 persona 仓 README（非本公开仓）

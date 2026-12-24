@@ -11,7 +11,7 @@ export const MSG_HELP = `dia msg —— 跨会话消息（单一存储：~/.dia/
   dia msg inbox [--unread] [--all] [--expose] [--json]
   dia msg show <id> [--json]
   dia msg status <id> [--json]          # 单条状态 + 时间线（只读）
-  dia msg ack <id> | dia msg reply <id> --body B [--new-thread] | dia msg close <id> --reason R
+  dia msg ack <id> | dia msg reply <id> --body B [--new-thread] [--wake|--no-wake] | dia msg close <id> --reason R
   dia msg deliver <ses_id> <id> [--transport file|tmux|acp|opencode-api] [--wait] [--wake|--no-wake]   # 显式重投（默认异步）
   dia msg trace <id> [--json] | dia msg stats [--since 7d] | dia msg seen <id…>
   dia msg migrate [--dry-run|--apply]   # 旧 ~/.dia/msg → ~/.dia/collab/inbox（默认只报告）
@@ -20,10 +20,11 @@ export const MSG_HELP = `dia msg —— 跨会话消息（单一存储：~/.dia/
   dia msg upkeep | dia msg retry | dia msg retry-soon <id> | dia msg escalate --due | dia msg dsh [install|check]
 
   --wake / --no-wake：**一般不需要**。唤醒策略默认按 kind 自动：
-      question/handoff → 立即唤醒（resume:true）；notify/reply → 只入队（resume:false，不花 token）。
-      只有想临时改这一条的行为时才显式覆盖（随消息持久化，重投沿用）。
+      question/handoff/reply → 立即唤醒（resume:true）；notify → 只入队（resume:false + delivery:queue，不花 token）。
+      notify 入队超过 promote 窗口（默认 5min）仍未消费 → 自动强制唤醒一次（wake_by=promote）。
+      只有想临时改这一条的行为时才显式覆盖（随消息持久化，重投沿用；--no-wake 也不参与自动 promote）。
       唤醒闸门在**选通道之前**生效：不需要唤醒的消息会跳过 tmux/ACP（它们只能靠提交送达），
-      只走 opencode-api(resume:false) 或 mailbox；跳过会记 inject.skipped(skip_reason=kind)。
+      只走 opencode-api(resume:false,delivery:queue) 或 mailbox；跳过会记 inject.skipped(skip_reason=kind)。
   thread 满 3 次往返后 reply 会被拒绝（exit 2 + 指引）：新开线程或加 --new-thread 自动续
       （新 subject 前缀「续 <原 thread id>」，refs.continued_from 指回原 thread）。
 

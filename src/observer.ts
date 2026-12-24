@@ -1,11 +1,11 @@
 // dia collab observer（M3a）：只读看板 + 一次性 tick
 // 设计：docs/design/comm-semantics.md §7
 // 约束：一次只跑一个 tick（定时交给 dia job）；不写消息状态；不常驻；不联网。
-import { accessSync, appendFileSync, chmodSync, constants, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { delimiter } from "node:path";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import * as collab from "./collab.ts";
 import * as paths from "./paths.ts";
 import * as job from "./job.ts";
@@ -139,12 +139,29 @@ export function jobInterval(): number | undefined {
 /** 在 PATH 里找可执行文件绝对路径。launchd/cron 的 PATH 不含 ~/.yan-agent/bin，
  *  投递又靠裸 `opencode` ⇒ 必须把绝对路径钉进定时任务（2026-12-04 E_API_SPAWN 事故）。 */
 export function resolveOnPath(name: string, envPath = process.env.PATH || ""): string | null {
-  for (const dir of envPath.split(":")) {
+  const candidates: string[] = [];
+  for (const dir of envPath.split(delimiter)) {
     if (!dir) continue;
     const p = join(dir, name);
-    try { if (existsSync(p)) return p; } catch { /* ignore */ }
+    try { if (existsSync(p)) candidates.push(p); } catch { /* ignore */ }
   }
-  return null;
+  // 常见安装位置兜底：交互 shell 的 PATH 有 ~/.opencode/bin，但 launchd/别的机器不一定
+  try {
+    const p = join(homedir(), ".opencode", "bin", name);
+    if (existsSync(p) && !candidates.includes(p)) candidates.push(p);
+  } catch { /* ignore */ }
+  // 优先真二进制，别被 PATH 靠前的 `~/.yan-agent/bin/opencode`（凭据包装器软链）挡住：
+  //  · 非软链：直接是二进制；
+  //  · 软链但 realpath basename === name：Homebrew/Nix 这类正常 shim（真身仍是同名可执行文件）；
+  //  · 软链指向别的名字（yan-cred-launcher 等包装器）：排到最后。
+  const resolvedName = (p: string): string => { try { return basename(realpathSync(p)); } catch { return ""; } };
+  for (const p of candidates) {
+    try { if (!lstatSync(p).isSymbolicLink()) return p; } catch { /* ignore */ }
+  }
+  for (const p of candidates) {
+    if (resolvedName(p) === name) return p;
+  }
+  return candidates[0] ?? null;
 }
 
 export interface DurableJobState {
@@ -316,18 +333,26 @@ function ensureTask(NAME: string, subcmd: string, desc: string, desired = DEFAUL
 
     const interval = normInterval(desired);
     const envPairs: [string, string][] = [];
-    // 钉 PATH：launchd/cron 的默认 PATH 不含 ~/.yan-agent/bin、~/.local/bin ⇒ 裸命令 127 / E_API_SPAWN
-    if (process.env.PATH) envPairs.push(["PATH", process.env.PATH]);
+    // msg-upkeep 会 spawn `opencode api`：把绝对路径钉进 DIA_MSG_API_BIN（缺则启动时 100% E_API_SPAWN）
+    const apiBin = NAME === "msg-upkeep" ? process.env.DIA_MSG_API_BIN || resolveOnPath("opencode") : null;
+    // 钉 PATH：launchd/cron 的默认 PATH 不含 ~/.yan-agent/bin、~/.local/bin ⇒ 裸命令 127 / E_API_SPAWN；
+    // 再把 apiBin 所在目录前置（真二进制找到后，包装器/嵌套 spawn 也能定位）。
+    let jobPath = process.env.PATH || "";
+    if (apiBin) {
+      const dir = dirname(apiBin);
+      if (dir && !jobPath.split(delimiter).includes(dir)) jobPath = jobPath ? `${dir}${delimiter}${jobPath}` : dir;
+    }
+    if (jobPath) envPairs.push(["PATH", jobPath]);
     for (const k of ["DIA_ROOT", "DIA_HOME"] as const) {
       if (process.env[k]) envPairs.push([k, String(process.env[k])]);
     }
-    // msg-upkeep 会 spawn `opencode api`：把绝对路径钉进 DIA_MSG_API_BIN（缺则启动时 100% E_API_SPAWN）
-    const apiBin = NAME === "msg-upkeep" ? process.env.DIA_MSG_API_BIN || resolveOnPath("opencode") : null;
     if (apiBin) envPairs.push(["DIA_MSG_API_BIN", apiBin]);
     const envPrefix = envPairs
       .map(([k, v]) => `${k}='${v.replace(/'/g, "'\\''")}'`)
       .join(" ");
     const cmd = `${envPrefix ? envPrefix + " " : ""}'${bin}' ${subcmd}`;
+    const expectedApiBin = apiBin ? `DIA_MSG_API_BIN='${apiBin.replace(/'/g, "'\\''")}'` : "";
+    const expectedPath = jobPath ? `PATH='${jobPath.replace(/'/g, "'\\''")}'` : "";
 
     let tasks: Record<string, any> = {};
     try { tasks = JSON.parse(readFileSync(join(job.jobRootResolved(), "tasks", "registry.json"), "utf8"))?.tasks || {}; } catch { /* none */ }
@@ -340,7 +365,8 @@ function ensureTask(NAME: string, subcmd: string, desc: string, desired = DEFAUL
       const sameCmd =
         regCmd.includes(subcmd.split(" ")[0] === "msg" ? "msg upkeep" : "collab observe") &&
         regCmd.includes("PATH=") &&
-        (!apiBin || regCmd.includes("DIA_MSG_API_BIN="));
+        (!expectedPath || regCmd.includes(expectedPath)) &&
+        (!apiBin || regCmd.includes(expectedApiBin));
       // 注册在但载体丢了（plist / systemd unit / crontab 条目被删）→ 必须重装
       if (sameInterval && sameCmd && carrierPresent(reg, NAME)) {
         job.pinJobRoot(job.jobRootResolved()); // 已正确 → 顺手落钉，之后永不被 legacy 抢走

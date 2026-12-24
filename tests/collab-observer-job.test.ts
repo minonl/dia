@@ -1,5 +1,5 @@
 import { describe, expect, test, beforeEach, afterEach, afterAll } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, chmodSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, chmodSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -111,6 +111,51 @@ describe("interval 单一事实源 = job registry", () => {
     // #295：launchd/cron 的 PATH 不含 ~/.yan-agent/bin → 裸 opencode 必然 E_API_SPAWN
     expect(reg.cmd).toContain("PATH=");
     if (observer.resolveOnPath("opencode")) expect(reg.cmd).toContain("DIA_MSG_API_BIN=");
+  });
+
+  test("resolveOnPath 优先真二进制，不被 PATH 靠前的软链包装器挡住（2026-12-24 E_API_SPAWN 回归）", () => {
+    const wrapDir = join(root, "wrap-bin");
+    const realDir = join(root, "real-bin");
+    mkdirSync(wrapDir, { recursive: true });
+    mkdirSync(realDir, { recursive: true });
+    const launcher = join(root, "yan-cred-launcher");
+    writeFileSync(launcher, "#!/bin/sh\nexit 127\n");
+    chmodSync(launcher, 0o755);
+    const name = "fake-opencode-bin";
+    symlinkSync(launcher, join(wrapDir, name));
+    // 真身也是软链（Homebrew/Nix shim）：realpath basename 仍等于 name → 应优先于包装器
+    const pkgDir = join(root, "pkg");
+    mkdirSync(pkgDir, { recursive: true });
+    const target = join(pkgDir, name);
+    writeFileSync(target, "#!/bin/sh\necho ok\n");
+    chmodSync(target, 0o755);
+    const real = join(realDir, name);
+    symlinkSync(target, real);
+    expect(observer.resolveOnPath(name, `${wrapDir}:${realDir}`)).toBe(real);
+    expect(observer.resolveOnPath(name, wrapDir)).toBe(join(wrapDir, name));
+  });
+
+  test("ensureUpkeepJob：登记里的 DIA_MSG_API_BIN 指向旧包装器 → 重新按当前口径安装", () => {
+    const realDir = join(root, "real-bin");
+    mkdirSync(realDir, { recursive: true });
+    const real = join(realDir, "opencode");
+    writeFileSync(real, "#!/bin/sh\necho ok\n");
+    chmodSync(real, 0o755);
+    const oldEnv = process.env.DIA_MSG_API_BIN;
+    process.env.DIA_MSG_API_BIN = real;
+    try {
+      expect(ensureUpkeepJob()).toBeNull();
+      const p = join(jobRoot, "tasks", "registry.json");
+      const tasks = JSON.parse(readFileSync(p, "utf8")).tasks;
+      tasks["msg-upkeep"] = { ...tasks["msg-upkeep"], cmd: `PATH='/usr/bin:/bin' DIA_MSG_API_BIN='/old/wrapper/opencode' '${process.execPath}' msg upkeep` };
+      writeFileSync(p, JSON.stringify({ tasks }));
+      expect(ensureUpkeepJob()).toBeNull();
+      const reg = JSON.parse(readFileSync(p, "utf8")).tasks["msg-upkeep"];
+      expect(reg.cmd).toContain(`DIA_MSG_API_BIN='${real}'`);
+      expect(reg.cmd).toContain(`PATH='${realDir}:`);
+    } finally {
+      if (oldEnv === undefined) delete process.env.DIA_MSG_API_BIN; else process.env.DIA_MSG_API_BIN = oldEnv;
+    }
   });
 
   test("jobState 如实报告：登记了但载体缺失 → carrier=false", () => {

@@ -1089,7 +1089,7 @@ async function msgCli(argv: string[]): Promise<number> {
       // 旧形态是 `ack <agent> <id>`；现在只接受 <id>（会话由 --session/DIA_SESSION_ID 决定）。
       // 多出来的第二个位置参数一定是旧写法 → 明确报错，不猜哪个是 id。
       // 布尔开关要登记：`reply <id> --new-thread --body x` 里 --new-thread 不吃下一个 token
-      const posArgs = positional(args, new Set(["--new-thread", "--json"]));
+      const posArgs = positional(args, new Set(["--new-thread", "--json", "--wake", "--no-wake"]));
       if (posArgs.length > 1) {
         err(`E_USAGE: dia msg ${sub} 只接受 <id>（会话由 --session/DIA_SESSION_ID 决定），收到 ${JSON.stringify(posArgs)}`);
         return 2;
@@ -1567,11 +1567,13 @@ async function collabCli(argv: string[]): Promise<number> {
       return 0;
     }
     if (sub === "reply") {
-      const id = positional(args, new Set(["--new-thread", "--json"]))[0];
+      const id = positional(args, new Set(["--new-thread", "--json", "--wake", "--no-wake"]))[0];
       const body = flag(args, "--body") ?? (flag(args, "--body-file") ? readFileSync(flag(args, "--body-file")!, "utf8") : undefined);
-      if (!id || body === undefined) { err("usage: dia reply <id> --body B|--body-file F [--session S] [--new-thread]"); return 2; }
+      if (!id || body === undefined) { err("usage: dia reply <id> --body B|--body-file F [--session S] [--new-thread] [--wake|--no-wake]"); return 2; }
+      if (has(args, "--wake") && has(args, "--no-wake")) { err("E_USAGE: --wake 与 --no-wake 只能给一个"); return 2; }
       const r = collab.reply(collab.resolveSessionId(session), id, body, Object.keys(refs).length ? refs : undefined, {
         newThread: has(args, "--new-thread"),
+        wake: has(args, "--wake") ? true : has(args, "--no-wake") ? false : undefined,
       });
       out(asJson ? JSON.stringify(r) : `${r.reply.id}\t${r.reply.thread_id}#${r.reply.seq}\t${r.reply.from.session_id} → ${r.reply.to.session_id}`);
       return 0;

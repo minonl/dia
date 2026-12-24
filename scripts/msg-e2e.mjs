@@ -95,9 +95,12 @@ async function main() {
   const before = query(db, sid);
   if (before.inbox !== 1) { cleanup(); return fail(11, "inbox", `session_inbox 应有 1 行，实际 ${before.inbox}`); }
   if (before.history !== 0) { cleanup(); return fail(12, "premature", `未触发却被消费了（history=${before.history}）`); }
+  if (before.delivery !== "queue") { cleanup(); return fail(11, "delivery", `只入队应写 delivery=queue，实际 ${before.delivery}`); }
 
-  // ── C. 触发落地（不调模型：resume:true 的入史发生在模型调用之前）────
-  const prompt = spawnSync(BIN, ["--server", url, "api", "POST", `/api/session/${sid}/prompt`, "-H", "content-type: application/json", "-d", JSON.stringify({ text: "e2e-ping", resume: true })], { env, encoding: "utf8", timeout: CLAUDE_TIMEOUT });
+  // ── C. 触发落地（不调模型：入史发生在模型调用之前）────────────────
+  // notify 是 delivery=queue：不能在它前面塞 delivery=steer 的 prompt 抢跑（queue 会被 park），
+  // 应发 resume:true + delivery:queue 的 prompt：ring 了 doorbell，空闲边界先把队首 queue 项（dia 指针）物化。
+  const prompt = spawnSync(BIN, ["--server", url, "api", "POST", `/api/session/${sid}/prompt`, "-H", "content-type: application/json", "-d", JSON.stringify({ text: "e2e-ping", resume: true, delivery: "queue" })], { env, encoding: "utf8", timeout: CLAUDE_TIMEOUT });
   let after = before;
   for (let i = 0; i < 20; i += 1) {
     await sleep(250);
@@ -160,10 +163,11 @@ function query(dbFile, sid) {
     const db = new DatabaseSync(${JSON.stringify(dbFile)}, { readOnly: true });
     const inbox = db.prepare("select count(*) c from session_inbox where session_id=? and payload like '%id=m-%'").get(${JSON.stringify(sid)}).c;
     const history = db.prepare("select count(*) c from session_message where session_id=? and type='user' and data like '%id=m-%'").get(${JSON.stringify(sid)}).c;
-    console.log(JSON.stringify({ inbox: Number(inbox), history: Number(history) }));
+    const row = db.prepare("select delivery from session_inbox where session_id=? and payload like '%id=m-%' order by enqueued_seq limit 1").get(${JSON.stringify(sid)});
+    console.log(JSON.stringify({ inbox: Number(inbox), history: Number(history), delivery: row ? row.delivery : null }));
   `;
   const r = spawnSync(process.execPath, ["-e", code], { encoding: "utf8" });
-  try { return JSON.parse((r.stdout || "").trim()); } catch { return { inbox: -1, history: -1 }; }
+  try { return JSON.parse((r.stdout || "").trim()); } catch { return { inbox: -1, history: -1, delivery: null }; }
 }
 
 main().catch((e) => fail(10, "unexpected", e?.stack || String(e)));

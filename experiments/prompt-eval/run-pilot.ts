@@ -33,6 +33,9 @@ interface CliArgs {
   config: string;
   smoke: boolean;
   dryRun: boolean;
+  fixtures: string[] | null;
+  arms: string[] | null;
+  repeats: number | null;
 }
 
 interface BundleInfo {
@@ -67,19 +70,48 @@ interface OrderInfo {
   seed: number | null;
 }
 
+function parseCsvList(value: string, flag: string): string[] {
+  const items = value
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  if (!items.length) throw new Error(`${flag} 需要至少一个值`);
+  return items;
+}
+
+function parsePositiveInt(value: string, flag: string): number {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1) throw new Error(`${flag} 必须为正整数: ${value}`);
+  return n;
+}
+
 function parseArgs(argv: string[]): CliArgs {
-  const args: CliArgs = { config: DEFAULT_CONFIG, smoke: false, dryRun: false };
+  const args: CliArgs = {
+    config: DEFAULT_CONFIG,
+    smoke: false,
+    dryRun: false,
+    fixtures: null,
+    arms: null,
+    repeats: null,
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
+    const takeValue = (flag: string): string => {
+      const next = argv[++i];
+      if (!next) throw new Error(`${flag} 需要一个值`);
+      return next;
+    };
     if (a === "--smoke") args.smoke = true;
     else if (a === "--dry-run") args.dryRun = true;
-    else if (a === "--config") {
-      const next = argv[++i];
-      if (!next) throw new Error("--config 需要一个路径");
-      args.config = resolve(next);
-    } else if (a.startsWith("--config=")) {
-      args.config = resolve(a.slice("--config=".length));
-    } else {
+    else if (a === "--config") args.config = resolve(takeValue("--config"));
+    else if (a.startsWith("--config=")) args.config = resolve(a.slice("--config=".length));
+    else if (a === "--fixtures") args.fixtures = parseCsvList(takeValue("--fixtures"), "--fixtures");
+    else if (a.startsWith("--fixtures=")) args.fixtures = parseCsvList(a.slice("--fixtures=".length), "--fixtures");
+    else if (a === "--arms") args.arms = parseCsvList(takeValue("--arms"), "--arms");
+    else if (a.startsWith("--arms=")) args.arms = parseCsvList(a.slice("--arms=".length), "--arms");
+    else if (a === "--repeats") args.repeats = parsePositiveInt(takeValue("--repeats"), "--repeats");
+    else if (a.startsWith("--repeats=")) args.repeats = parsePositiveInt(a.slice("--repeats=".length), "--repeats");
+    else {
       throw new Error(`未知参数: ${a}`);
     }
   }
@@ -298,6 +330,19 @@ async function main(): Promise<number> {
     repeats = Number(smoke.repeats);
     if (!fixtures.length) throw new Error("smoke 没有可用 fixture");
   }
+  // CLI 覆盖（配置驱动的子集/重复选择；仍然不改变配置文件本身）
+  if (args.fixtures) {
+    const known = new Set(activeFixtures.map((f: Json) => String(f.id)));
+    for (const id of args.fixtures) {
+      if (!known.has(id)) throw new Error(`--fixtures 未匹配 status=active 的 fixture: ${id}`);
+    }
+    const wanted = new Set(args.fixtures);
+    fixtures = activeFixtures.filter((f: Json) => wanted.has(String(f.id)));
+    if (!fixtures.length) throw new Error("--fixtures 没有选中任何 fixture");
+  }
+  if (args.arms) selectedArms = args.arms;
+  if (args.repeats !== null) repeats = args.repeats;
+
   if (!selectedArms.length) throw new Error("没有选中任何 arm");
   if (!Number.isInteger(repeats) || repeats < 1) throw new Error(`repeats 必须为正整数: ${repeats}`);
 

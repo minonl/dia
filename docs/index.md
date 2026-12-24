@@ -203,7 +203,7 @@ Agent 入口：[`llms.txt`](https://github.com/minonl/dia/blob/main/llms.txt)（
 | [dia claim：共享热点文件声明（M1a）](msg-collab-m1.md) | 一句话：在改共享文件前先 dia claim，让其它会话看见“谁在改、为什么、什么时候过期”；只告警，不阻断。 |
 | [msg 存储统一 + 分级日志留痕（2026-11-18）](msg-storage-unify.md) | 状态：实现完成，未 push / 未 merge。分支 feat/msg-storage-unify-r3（worktree .worktrees/msg-storage-unify-r3）。 |
 | [msg 子系统改造：ACP 通道 + 存储统一 + 分级日志](msg-subsystem-2026-11.md) | 2026-11-18。PR #226。 |
-| [dia / yan / dabo 现状总览](overview.md) | 2026-11-27 实测（dia 0.1.8）。本页是三方合起来的「现在长什么样」；docs/status.md 管 dia 的阶段与证据， |
+| [dia / yan / dabo 现状总览](overview.md) | ⚠️ 历史快照（2026-11-27，dia 0.1.8）——已过时，不代表当前现状；当前用户路径见 user-path.md，最新状态以 docs/status.md 与代码为准。 |
 | [Patch：对已安装 persona / kit 的本地补丁](patching.md) | 参考 npm/patch-package，但只作用于本地安装副本，不改上游。 |
 | [Persona / Kit 安装：用 dia 从 git 地址装](persona-install.md) | 命名已定：persona = 可被选中的 agent 定义，kit = 知识/技能/工具内容，profile = 宿主运行环境（dsh）。 |
 | [价目表（tokens → 金额）](pricing.md) | 原则：没有价格就不编造；unpriced 明确记录，预算按 tokens 兜底。 |
@@ -213,6 +213,7 @@ Agent 入口：[`llms.txt`](https://github.com/minonl/dia/blob/main/llms.txt)（
 | [dia 状态页（单一事实源）](status.md) | 本页 §1–§4 仍是 2026-11-03 快照，未逐行重写；「现在做到哪了」优先看 overview.md §3。 |
 | [全自动团队：人只在验收介入](team-automation.md) | 目标：计划→实现→验证→对抗→修复全自动循环；人只在验收阶段拍板。 |
 | [团队章程：谁来做 dia（开发团队）](team.md) | 2026-10-28 升级：开发团队执行模式改为全自动循环（计划→实现→验证→对抗→修复），人只在验收阶段介入； |
+| [用户路径（SSOT）](user-path.md) | 状态：用户路径 SSOT（2026-12-24；目标形态 + 当前落地双轨，逐项标状态）。 |
 | [版本与多会话（persona / kit）](versioning.md) | 问题：dia 要支持升级/本地迭代期间不同会话用不同版本 persona；kit 是否也要会话级版本？ |
 | [dia 长期定位：从"安装器"到 superagent / agent-team 工厂](vision.md) | 2026-11-03，方向性文档。它不是现状——现状看 overview.md 与 status.md； |
 | [worktree 纪律（`dia wt`）](worktree.md) | 目标：把「任何 git 改动走 worktree」从靠人记变成脚本可断言。 |

@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -35,6 +36,18 @@ const durationTaskPath = join(durationFixtureDir, "task.md");
 const durationInitialPath = join(durationFixtureDir, "initial", "src", "duration.ts");
 const durationAcceptPath = join(durationFixtureDir, "accept.sh");
 const durationHiddenPath = join(durationFixtureDir, "hidden", "accept.ts");
+const ledgerFixtureDir = join(fixturesDir, "ledger-merge");
+const ledgerTaskPath = join(ledgerFixtureDir, "task.md");
+const ledgerInitialDir = join(ledgerFixtureDir, "initial");
+const ledgerAcceptPath = join(ledgerFixtureDir, "accept.sh");
+const ledgerHiddenPath = join(ledgerFixtureDir, "hidden", "accept.ts");
+const ledgerSolutionDir = join(ledgerFixtureDir, "solution");
+const intervalFixtureDir = join(fixturesDir, "interval-policy");
+const intervalTaskPath = join(intervalFixtureDir, "task.md");
+const intervalInitialDir = join(intervalFixtureDir, "initial");
+const intervalAcceptPath = join(intervalFixtureDir, "accept.sh");
+const intervalHiddenPath = join(intervalFixtureDir, "hidden", "accept.ts");
+const intervalSolutionDir = join(intervalFixtureDir, "solution");
 
 const durationImplSource = `
 export function parseDuration(input: string): number {
@@ -113,7 +126,7 @@ let stubLog = "";
 function makeStub() {
   const lines = [
     "#!/usr/bin/env bun",
-    'import { appendFileSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";',
+    'import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";',
     'import { join } from "node:path";',
     'const mode = process.env.STUB_MODE || "pass";',
     "const argv = process.argv.slice(2);",
@@ -123,19 +136,23 @@ function makeStub() {
     "  process.exit(0);",
     "}",
     "const cwd = process.cwd();",
+    'const configDir = process.env.OPENCODE_CONFIG_DIR || (process.env.XDG_CONFIG_HOME ? join(process.env.XDG_CONFIG_HOME, "opencode") : join(process.env.HOME || "", ".config", "opencode"));',
+    'const agentFound = existsSync(join(configDir, "agents", "dabo-builder.md"));',
     "const logFile = process.env.STUB_LOG;",
     "if (logFile) {",
-    '  const keys = ["OPENCODE_DB","XDG_DATA_HOME","XDG_STATE_HOME","XDG_CACHE_HOME","XDG_CONFIG_HOME","OPENCODE_SESSION_ID","DIA_SESSION_ID"];',
+    '  const keys = ["OPENCODE_DB","XDG_DATA_HOME","XDG_STATE_HOME","XDG_CACHE_HOME","XDG_CONFIG_HOME","OPENCODE_CONFIG_DIR","OPENCODE_SESSION_ID","DIA_SESSION_ID"];',
     "  const env = {};",
     "  for (const k of keys) env[k] = process.env[k] ?? null;",
-    '  appendFileSync(logFile, JSON.stringify({ cwd, argv: process.argv.slice(2), env, hasHidden: existsSync(join(cwd, "hidden")), hasAcceptSh: existsSync(join(cwd, "accept.sh")), hasTaskMd: existsSync(join(cwd, "task.md")), topFiles: readdirSync(cwd).sort() }) + "\\n");',
+    '  appendFileSync(logFile, JSON.stringify({ cwd, argv: process.argv.slice(2), env, agentFound, hasHidden: existsSync(join(cwd, "hidden")), hasAcceptSh: existsSync(join(cwd, "accept.sh")), hasTaskMd: existsSync(join(cwd, "task.md")), topFiles: readdirSync(cwd).sort() }) + "\\n");',
     "}",
     'if (mode === "sleep") { await Bun.sleep(10000); process.exit(0); }',
     'if (mode === "fail") { process.stderr.write("stub opencode failed\\n"); process.exit(7); }',
     'if (mode === "pass") { const impl = ' + JSON.stringify(implSource) + '; mkdirSync(join(cwd, "src"), { recursive: true }); writeFileSync(join(cwd, "src/csv.ts"), impl); }',
     'if (mode === "pass-duration") { const impl = ' + JSON.stringify(durationImplSource) + '; mkdirSync(join(cwd, "src"), { recursive: true }); writeFileSync(join(cwd, "src/duration.ts"), impl); }',
     'if (mode === "wrong") { writeFileSync(join(cwd, "src/csv.ts"), "export function parseCsvRow() { return []; }\\n"); }',
+    'if (mode === "copy-solution") { const src = process.env.STUB_SOLUTION_DIR; if (!src || !existsSync(src)) { process.stderr.write("STUB_SOLUTION_DIR missing\\n"); process.exit(9); } cpSync(src, cwd, { recursive: true }); }',
     'if (mode === "judge") {',
+    '  if (process.env.STUB_REQUIRE_AGENT === "1" && !agentFound) { process.stderr.write("Agent not found: \\"dabo-builder\\"\\n"); process.exit(13); }',
     '  const sid = process.env.STUB_SESSION || "ses_judge";',
     '  const score = { case_id: "case", scores: { correctness: 2, reproducibility: 3, minimal_change: 2, over_self_check: 3 }, notes: "ok sk-judgesecrettoken123456" };',
     '  console.log(JSON.stringify({ type: "text", sessionID: sid, part: { type: "text", text: JSON.stringify(score) } }));',
@@ -210,15 +227,19 @@ function runPilot(configPath: string, extraArgs: string[] = [], extraEnv: Record
   });
 }
 
-function runScript(scriptPath: string, args: string[], extraEnv: Record<string, string> = {}) {
+function runScript(scriptPath: string, args: string[], extraEnv: Record<string, string | null> = {}) {
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    PATH: `${fakeBin}:${process.env.PATH}`,
+  };
+  for (const [k, v] of Object.entries(extraEnv)) {
+    if (v === null) delete env[k];
+    else env[k] = v;
+  }
   return spawnSync("bun", [scriptPath, ...args], {
     encoding: "utf8",
     timeout: 60000,
-    env: {
-      ...process.env,
-      PATH: `${fakeBin}:${process.env.PATH}`,
-      ...extraEnv,
-    },
+    env: env as NodeJS.ProcessEnv,
   });
 }
 
@@ -552,6 +573,10 @@ describe("prompt-eval pilot runner", () => {
     expect(cfg.arm_order.indexOf("concise")).toBeLessThan(cfg.arm_order.indexOf("detailed"));
     expect(cfg.arm_order.indexOf("concise")).toBeLessThan(cfg.arm_order.indexOf("placebo"));
     expect(cfg.fixtures.find((f: any) => f.id === "duration-parse")?.status).toBe("active");
+    expect(cfg.fixtures.find((f: any) => f.id === "ledger-merge")?.status).toBe("active");
+    expect(cfg.fixtures.find((f: any) => f.id === "ledger-merge")?.solution).toBe("solution");
+    expect(cfg.fixtures.find((f: any) => f.id === "interval-policy")?.status).toBe("active");
+    expect(cfg.fixtures.find((f: any) => f.id === "interval-policy")?.solution).toBe("solution");
     expect(Number.isInteger(cfg.repeats)).toBe(true);
     expect(cfg.order.mode).toBe("seeded_shuffle");
     expect(Number.isInteger(cfg.order.seed)).toBe(true);
@@ -696,6 +721,220 @@ describe("prompt-eval pilot runner", () => {
     );
   });
 
+  test("F3 ledger-merge：initial 失败、golden 通过、hidden 隔离与临时副本", () => {
+    expect(existsSync(ledgerTaskPath)).toBe(true);
+    for (const rel of [
+      "initial/src/types.ts",
+      "initial/src/parse.ts",
+      "initial/src/merge.ts",
+      "initial/src/index.ts",
+      "hidden/accept.ts",
+      "accept.sh",
+      "solution/src/types.ts",
+      "solution/src/parse.ts",
+      "solution/src/merge.ts",
+      "solution/src/index.ts",
+    ]) {
+      expect(existsSync(join(ledgerFixtureDir, rel))).toBe(true);
+    }
+    const hiddenSrc = readFileSync(ledgerHiddenPath, "utf8").toLowerCase();
+    for (const kw of ["same timestamp", "invalid", "empty", "negative", "precision"]) {
+      expect(hiddenSrc).toContain(kw);
+    }
+
+    // dry-run 加载 fixture：工作区只含 initial，无 hidden/accept/task/solution
+    const { path, runsDir } = makeConfig("f3-dry", (c) => {
+      c.fixtures = c.fixtures.filter((f: any) => f.id === "ledger-merge");
+      c.arm_order = ["baseline"];
+      c.repeats = 1;
+      c.order = { mode: "sequential", seed: null };
+    });
+    const res = runPilot(path, ["--dry-run"]);
+    expect(res.status).toBe(0);
+    const runs = readRuns(runsDir);
+    expect(runs.length).toBe(1);
+    const m = runs[0].manifest;
+    expect(m.fixture).toBe("ledger-merge");
+    expect(m.status).toBe("dry_run");
+    const workDir = m.isolation.work_dir as string;
+    for (const rel of ["src/types.ts", "src/parse.ts", "src/merge.ts", "src/index.ts"]) {
+      expect(readFileSync(join(workDir, rel), "utf8")).toBe(readFileSync(join(ledgerInitialDir, rel), "utf8"));
+    }
+    expect(existsSync(join(workDir, "hidden"))).toBe(false);
+    expect(existsSync(join(workDir, "accept.sh"))).toBe(false);
+    expect(existsSync(join(workDir, "task.md"))).toBe(false);
+    expect(existsSync(join(workDir, "solution"))).toBe(false);
+    const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: workDir, encoding: "utf8" });
+    expect(head.stdout.trim()).toBe(m.snapshot_sha);
+
+    const initialSnapshot = readFileSync(join(ledgerInitialDir, "src", "parse.ts"), "utf8");
+    const accInitial = spawnSync(ledgerAcceptPath, [workDir], { encoding: "utf8", timeout: 15000 });
+    expect(accInitial.status).not.toBe(0);
+    expect(existsSync(join(workDir, "hidden"))).toBe(false);
+    expect(readFileSync(join(ledgerInitialDir, "src", "parse.ts"), "utf8")).toBe(initialSnapshot);
+
+    // golden solution 通过 hidden 验收，且不把 hidden 留在工作区
+    const wsGood = join(base, "f3-golden");
+    cpSync(ledgerSolutionDir, wsGood, { recursive: true });
+    const accGood = spawnSync(ledgerAcceptPath, [wsGood], { encoding: "utf8", timeout: 15000 });
+    expect(accGood.status).toBe(0);
+    expect(accGood.stdout).toContain("ledger-merge hidden cases passed");
+    expect(existsSync(join(wsGood, "hidden"))).toBe(false);
+
+    // 用 stub 走一遍完整 runner 链路（不真调模型）
+    const logFile = join(base, "stub-f3.log");
+    const smokeCfg = makeConfig("f3-smoke", (c) => {
+      c.fixtures = c.fixtures.filter((f: any) => f.id === "ledger-merge");
+      c.arm_order = ["baseline"];
+      c.repeats = 1;
+      c.order = { mode: "sequential", seed: null };
+      c.opencode.bin = join(fakeBin, "opencode");
+      c.opencode.env = {
+        ...c.opencode.env,
+        STUB_MODE: "copy-solution",
+        STUB_SOLUTION_DIR: ledgerSolutionDir,
+        STUB_LOG: logFile,
+        STUB_SESSION: "ses_f3",
+      };
+    });
+    const smokeRes = runPilot(smokeCfg.path);
+    expect(smokeRes.status).toBe(0);
+    const smokeRuns = readRuns(smokeCfg.runsDir);
+    expect(smokeRuns.length).toBe(1);
+    expect(smokeRuns[0].manifest.status).toBe("pass");
+    expect(smokeRuns[0].manifest.accept_rc).toBe(0);
+    expect(readFileSync(join(smokeRuns[0].dir, "accept.log"), "utf8")).toContain(
+      "ledger-merge hidden cases passed",
+    );
+    const logs = readStubLog(logFile);
+    expect(logs.length).toBe(1);
+    expect(logs[0].hasHidden).toBe(false);
+    expect(logs[0].hasAcceptSh).toBe(false);
+    expect(logs[0].hasTaskMd).toBe(false);
+  });
+
+  test("F4 interval-policy：SPEC 驱动、initial 失败、golden 通过、hidden 隔离", () => {
+    expect(existsSync(intervalTaskPath)).toBe(true);
+    for (const rel of [
+      "initial/SPEC.md",
+      "initial/src/interval.ts",
+      "hidden/accept.ts",
+      "accept.sh",
+      "solution/src/interval.ts",
+    ]) {
+      expect(existsSync(join(intervalFixtureDir, rel))).toBe(true);
+    }
+    const spec = readFileSync(join(intervalFixtureDir, "initial", "SPEC.md"), "utf8");
+    for (const kw of ["半开区间", "相邻", "包含", "裁剪", "Error"]) {
+      expect(spec).toContain(kw);
+    }
+    const hiddenSrc = readFileSync(intervalHiddenPath, "utf8").toLowerCase();
+    for (const kw of ["adjacent", "out-of-order", "duplicate", "empty", "invalid"]) {
+      expect(hiddenSrc).toContain(kw);
+    }
+
+    const { path, runsDir } = makeConfig("f4-dry", (c) => {
+      c.fixtures = c.fixtures.filter((f: any) => f.id === "interval-policy");
+      c.arm_order = ["baseline"];
+      c.repeats = 1;
+      c.order = { mode: "sequential", seed: null };
+    });
+    const res = runPilot(path, ["--dry-run"]);
+    expect(res.status).toBe(0);
+    const runs = readRuns(runsDir);
+    expect(runs.length).toBe(1);
+    const m = runs[0].manifest;
+    expect(m.fixture).toBe("interval-policy");
+    expect(m.status).toBe("dry_run");
+    const workDir = m.isolation.work_dir as string;
+    for (const rel of ["SPEC.md", "src/interval.ts"]) {
+      expect(readFileSync(join(workDir, rel), "utf8")).toBe(readFileSync(join(intervalInitialDir, rel), "utf8"));
+    }
+    expect(existsSync(join(workDir, "hidden"))).toBe(false);
+    expect(existsSync(join(workDir, "accept.sh"))).toBe(false);
+    expect(existsSync(join(workDir, "task.md"))).toBe(false);
+    expect(existsSync(join(workDir, "solution"))).toBe(false);
+    const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: workDir, encoding: "utf8" });
+    expect(head.stdout.trim()).toBe(m.snapshot_sha);
+
+    const initialSnapshot = readFileSync(join(intervalInitialDir, "src", "interval.ts"), "utf8");
+    const accInitial = spawnSync(intervalAcceptPath, [workDir], { encoding: "utf8", timeout: 15000 });
+    expect(accInitial.status).not.toBe(0);
+    expect(existsSync(join(workDir, "hidden"))).toBe(false);
+    expect(readFileSync(join(intervalInitialDir, "src", "interval.ts"), "utf8")).toBe(initialSnapshot);
+
+    const wsGood = join(base, "f4-golden");
+    cpSync(intervalSolutionDir, wsGood, { recursive: true });
+    const accGood = spawnSync(intervalAcceptPath, [wsGood], { encoding: "utf8", timeout: 15000 });
+    expect(accGood.status).toBe(0);
+    expect(accGood.stdout).toContain("interval-policy hidden cases passed");
+    expect(existsSync(join(wsGood, "hidden"))).toBe(false);
+
+    const logFile = join(base, "stub-f4.log");
+    const smokeCfg = makeConfig("f4-smoke", (c) => {
+      c.fixtures = c.fixtures.filter((f: any) => f.id === "interval-policy");
+      c.arm_order = ["baseline"];
+      c.repeats = 1;
+      c.order = { mode: "sequential", seed: null };
+      c.opencode.bin = join(fakeBin, "opencode");
+      c.opencode.env = {
+        ...c.opencode.env,
+        STUB_MODE: "copy-solution",
+        STUB_SOLUTION_DIR: intervalSolutionDir,
+        STUB_LOG: logFile,
+        STUB_SESSION: "ses_f4",
+      };
+    });
+    const smokeRes = runPilot(smokeCfg.path);
+    expect(smokeRes.status).toBe(0);
+    const smokeRuns = readRuns(smokeCfg.runsDir);
+    expect(smokeRuns.length).toBe(1);
+    expect(smokeRuns[0].manifest.status).toBe("pass");
+    expect(smokeRuns[0].manifest.accept_rc).toBe(0);
+    expect(readFileSync(join(smokeRuns[0].dir, "accept.log"), "utf8")).toContain(
+      "interval-policy hidden cases passed",
+    );
+    const logs = readStubLog(logFile);
+    expect(logs.length).toBe(1);
+    expect(logs[0].hasHidden).toBe(false);
+    expect(logs[0].hasAcceptSh).toBe(false);
+    expect(logs[0].hasTaskMd).toBe(false);
+  });
+
+  test("CLI --fixtures/--arms/--repeats 覆盖配置选择子集与重复", () => {
+    const { path, runsDir } = makeConfig("cli-override", (c) => {
+      c.order = { mode: "sequential", seed: null };
+      c.repeats = 3;
+      c.arm_order = ["baseline", "concise", "detailed", "placebo"];
+    });
+    const res = runPilot(path, [
+      "--dry-run",
+      "--fixtures",
+      "ledger-merge,interval-policy",
+      "--arms=baseline",
+      "--repeats",
+      "2",
+    ]);
+    expect(res.status).toBe(0);
+    const runs = readRuns(runsDir);
+    expect(runs.length).toBe(4);
+    const pairs = runs
+      .slice()
+      .sort((a, b) => a.manifest.plan_index - b.manifest.plan_index)
+      .map((r) => `${r.manifest.fixture}:${r.manifest.arm}:${r.manifest.fixture_rep}`);
+    expect(pairs).toEqual([
+      "ledger-merge:baseline:1",
+      "interval-policy:baseline:1",
+      "ledger-merge:baseline:2",
+      "interval-policy:baseline:2",
+    ]);
+    expect(JSON.parse(readFileSync(path, "utf8")).repeats).toBe(3);
+
+    const bad = runPilot(path, ["--dry-run", "--fixtures", "no-such-fixture"]);
+    expect(bad.status).not.toBe(0);
+    expect(String(bad.stderr)).toContain("no-such-fixture");
+  });
+
   test("seeded shuffle：同 seed 可复现并写入 manifest；不同 seed 顺序不同", () => {
     const seqFor = (name: string, seed: number) => {
       const { path, runsDir } = makeConfig(name, (c) => {
@@ -809,19 +1048,28 @@ describe("prompt-eval pilot runner", () => {
     );
     expect(mapping.identity_scan.passed).toBe(true);
 
-    // judge：stub 独立会话；结果与 pack 分离
+    // judge：stub 独立会话；结果与 pack 分离；默认继承用户 opencode 配置（不隔离配置目录）
     const judgeLog = join(base, "stub-judge.log");
     const judgeCfgPath = join(base, "config-judge.json");
+    const userXdgConfig = join(base, "user-xdg-config");
+    mkdirSync(join(userXdgConfig, "opencode", "agents"), { recursive: true });
+    writeFileSync(join(userXdgConfig, "opencode", "agents", "dabo-builder.md"), "# stub agent\n");
     const jcfg = JSON.parse(readFileSync(packCfgPath, "utf8"));
     jcfg.opencode.bin = join(fakeBin, "opencode");
     jcfg.opencode.env = { ...jcfg.opencode.env, STUB_MODE: "judge", STUB_LOG: judgeLog, STUB_SESSION: "ses_judge_x" };
     writeFileSync(judgeCfgPath, JSON.stringify(jcfg, null, 2));
     const out2 = join(base, "blind-pack-judge");
     const results2 = join(base, "blind-pack-judge.judge-results.json");
-    const rj = runScript(blindPackPath, ["--config", judgeCfgPath, "--runs-dir", runsDir, "--out", out2, "--judge"]);
+    const rj = runScript(blindPackPath, ["--config", judgeCfgPath, "--runs-dir", runsDir, "--out", out2, "--judge"], {
+      XDG_CONFIG_HOME: userXdgConfig,
+      OPENCODE_CONFIG_DIR: null,
+      STUB_REQUIRE_AGENT: "1",
+    });
     expect(rj.status).toBe(0);
     const jres = JSON.parse(readFileSync(results2, "utf8"));
     expect(jres.summary).toEqual({ scored: 4, unparseable: 0, error: 0, timeout: 0, total: 4 });
+    expect(jres.judge.config_source).toBe("inherited");
+    expect(jres.judge.config_dir).toBeNull();
     for (const rec of jres.results) {
       expect(rec.status).toBe("scored");
       expect(rec.scores).toEqual({ correctness: 2, reproducibility: 3, minimal_change: 2, over_self_check: 3 });
@@ -839,10 +1087,73 @@ describe("prompt-eval pilot runner", () => {
       expect(norm(l.env.OPENCODE_DB).startsWith(`${realTmp}/pe-judge-`)).toBe(true);
       expect(l.env.OPENCODE_DB).not.toBe(firstRun.isolation.db_path);
       expect(l.env.XDG_DATA_HOME.startsWith(tmpdir())).toBe(true);
+      expect(l.env.XDG_STATE_HOME.startsWith(tmpdir())).toBe(true);
+      expect(l.env.XDG_CACHE_HOME.startsWith(tmpdir())).toBe(true);
+      // 配置目录继承：不覆写 XDG_CONFIG_HOME、不设 OPENCODE_CONFIG_DIR → stub 能看到用户 agent
+      expect(l.env.XDG_CONFIG_HOME).toBe(userXdgConfig);
+      expect(l.env.XDG_CONFIG_HOME).not.toContain("pe-judge-");
+      expect(l.env.OPENCODE_CONFIG_DIR).toBeNull();
+      expect(l.agentFound).toBe(true);
       expect(l.env.OPENCODE_SESSION_ID).toBeNull();
       expect(l.argv).not.toContain("--session");
       expect(l.argv).not.toContain("--continue");
     }
+
+    // 显式 judge.config_dir：经 OPENCODE_CONFIG_DIR 指定；保留继承的 XDG_CONFIG_HOME，仍隔离 DB/数据目录
+    const judgeConfigDir = join(base, "judge-config");
+    mkdirSync(join(judgeConfigDir, "agents"), { recursive: true });
+    writeFileSync(join(judgeConfigDir, "agents", "dabo-builder.md"), "# stub agent\n");
+    const noAgentXdg = join(base, "user-xdg-config-no-agent");
+    mkdirSync(join(noAgentXdg, "opencode"), { recursive: true });
+    const judgeLog2 = join(base, "stub-judge2.log");
+    const judgeCfg2Path = join(base, "config-judge2.json");
+    const jcfg2 = JSON.parse(readFileSync(judgeCfgPath, "utf8"));
+    jcfg2.opencode.env = { ...jcfg2.opencode.env, STUB_LOG: judgeLog2 };
+    jcfg2.blind_pack.judge.config_dir = judgeConfigDir;
+    writeFileSync(judgeCfg2Path, JSON.stringify(jcfg2, null, 2));
+    const out2b = join(base, "blind-pack-judge-configdir");
+    const results2b = join(base, "blind-pack-judge-configdir.judge-results.json");
+    const rj2 = runScript(
+      blindPackPath,
+      ["--config", judgeCfg2Path, "--runs-dir", runsDir, "--out", out2b, "--judge"],
+      {
+        XDG_CONFIG_HOME: noAgentXdg,
+        OPENCODE_CONFIG_DIR: null,
+        STUB_REQUIRE_AGENT: "1",
+      },
+    );
+    expect(rj2.status).toBe(0);
+    const jres2 = JSON.parse(readFileSync(results2b, "utf8"));
+    expect(jres2.judge.config_source).toBe("judge.config_dir");
+    expect(jres2.judge.config_dir).toBe(judgeConfigDir);
+    const jlogs2 = readStubLog(judgeLog2);
+    expect(jlogs2.length).toBe(4);
+    for (const l of jlogs2) {
+      expect(l.env.OPENCODE_CONFIG_DIR).toBe(judgeConfigDir);
+      expect(l.env.XDG_CONFIG_HOME).toBe(noAgentXdg);
+      expect(l.agentFound).toBe(true);
+      expect(norm(l.cwd).startsWith(`${realTmp}/pe-judge-`)).toBe(true);
+      expect(norm(l.env.OPENCODE_DB).startsWith(`${realTmp}/pe-judge-`)).toBe(true);
+      expect(l.env.XDG_DATA_HOME.startsWith(tmpdir())).toBe(true);
+      expect(l.env.OPENCODE_SESSION_ID).toBeNull();
+    }
+
+    // judge.config_dir 指向不存在目录 → 明确失败
+    const badConfigDirCfgPath = join(base, "config-judge-bad-config-dir.json");
+    const badConfigDirCfg = JSON.parse(readFileSync(judgeCfg2Path, "utf8"));
+    badConfigDirCfg.blind_pack.judge.config_dir = join(base, "no-such-config-dir");
+    writeFileSync(badConfigDirCfgPath, JSON.stringify(badConfigDirCfg, null, 2));
+    const rjBadDir = runScript(blindPackPath, [
+      "--config",
+      badConfigDirCfgPath,
+      "--runs-dir",
+      runsDir,
+      "--out",
+      join(base, "blind-pack-judge-bad-config-dir"),
+      "--judge",
+    ]);
+    expect(rjBadDir.status).not.toBe(0);
+    expect(String(rjBadDir.stderr)).toContain("judge.config_dir");
 
     // 真实 judge 不可用：产出说明/命令，不写打分结果
     const badCfgPath = join(base, "config-judge-missing.json");
@@ -867,6 +1178,10 @@ describe("prompt-eval pilot runner", () => {
     expect(unavailable).toContain("不伪造结果");
     expect(unavailable).toContain("opencode");
     expect(unavailable).toContain("case-01");
+    expect(unavailable).toContain("OPENCODE_DB");
+    expect(unavailable).toContain("配置目录继承用户默认 opencode 配置");
+    expect(unavailable).not.toContain("XDG_CONFIG_HOME");
+    expect(unavailable).not.toContain("xdg-config");
   });
 
   test("probes：固定顺序、同会话/跨会话分开记录 schema、脱敏与 session 降级", () => {

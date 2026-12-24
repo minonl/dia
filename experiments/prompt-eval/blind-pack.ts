@@ -129,6 +129,10 @@ function truncate(text: string, maxChars: number): string {
   return `${text.slice(0, maxChars)}…`;
 }
 
+function shellQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`;
+}
+
 function extractJsonObject(text: string): Json | null {
   const trimmed = text.trim();
   const candidates: string[] = [trimmed];
@@ -205,11 +209,16 @@ function writeJudgeUnavailable(
   model: string,
   flags: string[],
   bin: string,
+  judgeConfigDir: string | null,
   cases: Array<{ caseId: string; caseDir: string }>,
   dimensions: string[],
   range: [number, number],
 ): string {
   const unavailablePath = `${outDir}.judge-unavailable.md`;
+  const configPrefix = judgeConfigDir ? `OPENCODE_CONFIG_DIR=${shellQuote(judgeConfigDir)} ` : "";
+  const configNote = judgeConfigDir
+    ? `配置目录显式指定: ${judgeConfigDir}（OPENCODE_CONFIG_DIR）`
+    : "配置目录继承用户默认 opencode 配置（不隔离，以便找到 agent/provider 配置）";
   const lines = [
     "# 盲评执行未完成（真实 judge 不可用）",
     "",
@@ -218,8 +227,9 @@ function writeJudgeUnavailable(
     `- 未生成打分结果: ${resultsPath}（不伪造结果）`,
     `- 盲评包: ${outDir}`,
     `- Rubric: ${rubricPath}`,
+    `- 配置取舍: ${configNote}`,
     "",
-    "## 手动执行命令（每例独立会话、独立 XDG/DB、clean cwd）",
+    "## 手动执行命令（每例独立会话、独立 OPENCODE_DB/数据目录、clean cwd；配置不隔离）",
     "",
   ];
   for (const c of cases) {
@@ -227,9 +237,9 @@ function writeJudgeUnavailable(
     lines.push(
       "```sh",
       `tmp=$(mktemp -d "\${TMPDIR:-/tmp}/pe-judge-manual-XXXXXX")`,
-      `mkdir -p "$tmp/cwd" "$tmp/xdg-data" "$tmp/xdg-state" "$tmp/xdg-cache" "$tmp/xdg-config"`,
+      `mkdir -p "$tmp/cwd" "$tmp/xdg-data" "$tmp/xdg-state" "$tmp/xdg-cache"`,
       `cd "$tmp/cwd"`,
-      `XDG_DATA_HOME="$tmp/xdg-data" XDG_STATE_HOME="$tmp/xdg-state" XDG_CACHE_HOME="$tmp/xdg-cache" XDG_CONFIG_HOME="$tmp/xdg-config" OPENCODE_DB="$tmp/opencode.db" \\`,
+      `${configPrefix}XDG_DATA_HOME="$tmp/xdg-data" XDG_STATE_HOME="$tmp/xdg-state" XDG_CACHE_HOME="$tmp/xdg-cache" OPENCODE_DB="$tmp/opencode.db" \\`,
       `  ${[bin, "run", ...flags, "--agent", agent, "--model", model, prompt].map((s) => JSON.stringify(s)).join(" ")}`,
       "```",
       "",
@@ -407,6 +417,21 @@ async function main(): Promise<number> {
   const replyMax = requirePositiveInt(judgeCfg.reply_summary_max_chars, "blind_pack.judge.reply_summary_max_chars");
   const tmpPrefix = String(judgeCfg.tmp_prefix ?? "pe-judge-");
   if (!tmpPrefix) throw new Error("blind_pack.judge.tmp_prefix 不能为空");
+  // 配置目录：默认 null=继承用户默认 opencode 配置（不隔离配置目录，否则会看不到
+  // agent/provider 配置，典型报错 Agent not found）；显式配置时经 OPENCODE_CONFIG_DIR 指定。
+  const configDirRaw = judgeCfg.config_dir;
+  let judgeConfigDir: string | null = null;
+  if (configDirRaw !== null && configDirRaw !== undefined) {
+    if (typeof configDirRaw !== "string") {
+      throw new Error(`blind_pack.judge.config_dir 必须为字符串或 null: ${JSON.stringify(configDirRaw)}`);
+    }
+    if (configDirRaw.length > 0) {
+      judgeConfigDir = resolveFrom(configDir, configDirRaw);
+      if (!existsSync(judgeConfigDir) || !statSync(judgeConfigDir).isDirectory()) {
+        throw new Error(`blind_pack.judge.config_dir 不存在或不是目录: ${judgeConfigDir}`);
+      }
+    }
+  }
   const dimensionsRaw = judgeCfg.dimensions;
   if (!Array.isArray(dimensionsRaw) || dimensionsRaw.length === 0) {
     throw new Error("blind_pack.judge.dimensions 未配置或为空");
@@ -433,6 +458,7 @@ async function main(): Promise<number> {
   if (judgeCfg.env && typeof judgeCfg.env === "object") {
     for (const [k, v] of Object.entries(judgeCfg.env)) helpEnv[k] = String(v);
   }
+  if (judgeConfigDir) helpEnv.OPENCODE_CONFIG_DIR = judgeConfigDir;
   const help = runOpencodeHelp(bin, helpTimeoutMs, helpEnv);
   if (!help.ok) {
     const reason = `opencode run --help 不可用: ${help.error ?? "unknown"}`;
@@ -445,6 +471,7 @@ async function main(): Promise<number> {
       model,
       flags,
       bin,
+      judgeConfigDir,
       cases.map((c) => ({ caseId: c.caseId, caseDir: join(outDir, "cases", c.caseId) })),
       dimensions,
       range,
@@ -462,8 +489,7 @@ async function main(): Promise<number> {
     const dataDir = join(judgeTmp, "xdg-data");
     const stateDir = join(judgeTmp, "xdg-state");
     const cacheDir = join(judgeTmp, "xdg-cache");
-    const configDirIso = join(judgeTmp, "xdg-config");
-    for (const d of [cleanCwd, dataDir, stateDir, cacheDir, configDirIso]) mkdirSync(d, { recursive: true });
+    for (const d of [cleanCwd, dataDir, stateDir, cacheDir]) mkdirSync(d, { recursive: true });
     const dbPath = join(judgeTmp, "opencode.db");
     const childEnv: Record<string, string | undefined> = { ...process.env };
     for (const k of cfg.isolation?.unset_env || []) delete childEnv[k];
@@ -473,10 +499,12 @@ async function main(): Promise<number> {
     if (judgeCfg.env && typeof judgeCfg.env === "object") {
       for (const [k, v] of Object.entries(judgeCfg.env)) childEnv[k] = String(v);
     }
+    // 不覆写 XDG_CONFIG_HOME：默认继承用户 opencode 配置（agent/provider 等）；
+    // 仅显式配置 judge.config_dir 时设置 OPENCODE_CONFIG_DIR。
+    if (judgeConfigDir) childEnv.OPENCODE_CONFIG_DIR = judgeConfigDir;
     childEnv.XDG_DATA_HOME = dataDir;
     childEnv.XDG_STATE_HOME = stateDir;
     childEnv.XDG_CACHE_HOME = cacheDir;
-    childEnv.XDG_CONFIG_HOME = configDirIso;
     childEnv.OPENCODE_DB = dbPath;
     const argv = ["run", ...flags, "--agent", agent, "--model", model, prompt];
     const started = Date.now();
@@ -544,7 +572,14 @@ async function main(): Promise<number> {
     ts: new Date().toISOString(),
     pack_dir: outDir,
     rubric_file: bpCfg.rubric_file ?? "rubric.md",
-    judge: { agent, model, dimensions, score_range: range },
+    judge: {
+      agent,
+      model,
+      dimensions,
+      score_range: range,
+      config_dir: judgeConfigDir,
+      config_source: judgeConfigDir ? "judge.config_dir" : "inherited",
+    },
     results,
     summary,
   };

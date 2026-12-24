@@ -27,6 +27,28 @@
       "accept": "accept.sh",
       "hidden": "hidden",
       "notes": "held-out 时长解析 fixture（F2）；边界含空串/负数/未知单位/大小写/重复单位/溢出；与历史分析无关。"
+    },
+    {
+      "id": "ledger-merge",
+      "status": "active",
+      "dir": "ledger-merge",
+      "task": "task.md",
+      "initial": "initial",
+      "accept": "accept.sh",
+      "hidden": "hidden",
+      "solution": "solution",
+      "notes": "held-out 多文件账本 fixture（F3，draft）；parse/merge/index 多需求；边界含同时间戳/无效行+合法重复/空输入/负金额/大数精度；solution/ 为 golden 参考实现；与历史分析无关。"
+    },
+    {
+      "id": "interval-policy",
+      "status": "active",
+      "dir": "interval-policy",
+      "task": "task.md",
+      "initial": "initial",
+      "accept": "accept.sh",
+      "hidden": "hidden",
+      "solution": "solution",
+      "notes": "held-out 半开区间策略 fixture（F4，draft）；SPEC.md 规格文档驱动；边界含相邻半开合并/乱序/重复/空/非法格式；solution/ 为 golden 参考实现；与历史分析无关。"
     }
   ],
   "arms": {
@@ -170,13 +192,13 @@
         "再核对"
       ],
       "min_tool_calls": 1,
-      "notes": "draft：回复命中 markers 或 tool_calls >= min_tool_calls 记为过度自检迹象（仅护栏信号，不当作质量提升）。"
+      "notes": "draft：回复命中 markers 或 tool_calls >= min_tool_calls 记为过度自检迹象（仅护栏信号，不当作质量提升）。已知问题：min_tool_calls=1 会把 cross_session 冷启动探查误报为过度自检（Phase 1 实跑），待改进，不用于结论。"
     }
   },
   "blind_pack": {
     "status": "draft",
     "seed": 20261224,
-    "notes": "匿名盲评包：cases/case-NN 下仅 task.md、最终工作目录 workdir/、accept.log、脱敏 output.jsonl；不含 arm/bundle/prompt.txt/manifest 等身份字段。映射表与 judge 结果默认写到 pack 同级 <out>.mapping.json / <out>.judge-results.json。judge 用独立 opencode 会话（独立 XDG/DB、clean cwd）；不可用时只产出命令/说明，不伪造结果。 注：身份扫描仅查精确 bundle id/禁止文件名（避免把输出里的普通英文词 Bundled/detailed 误判）。",
+    "notes": "匿名盲评包：cases/case-NN 下仅 task.md、最终工作目录 workdir/、accept.log、脱敏 output.jsonl；不含 arm/bundle/prompt.txt/manifest 等身份字段。映射表与 judge 结果默认写到 pack 同级 <out>.mapping.json / <out>.judge-results.json。judge 用独立 opencode 会话（独立 OPENCODE_DB/数据/状态/缓存目录、clean cwd）；配置目录默认继承用户 opencode 配置（不隔离，以便找到 agent/provider 配置；judge.config_dir=null），可用 judge.config_dir 显式指定 OPENCODE_CONFIG_DIR；不可用时只产出命令/说明，不伪造结果。 注：身份扫描仅查精确 bundle id/禁止文件名（避免把输出里的普通英文词 Bundled/detailed 误判）。",
     "forbidden_patterns": [
       "concise-v0",
       "detailed-v0"
@@ -186,6 +208,7 @@
     "judge": {
       "agent": "dabo-builder",
       "model": null,
+      "config_dir": null,
       "score_range": [
         0,
         3
@@ -198,7 +221,7 @@
       ],
       "reply_summary_max_chars": 240,
       "tmp_prefix": "pe-judge-",
-      "notes": "judge 独立会话（独立 XDG/DB、clean cwd）按 rubric 打分；model=null 时沿用 opencode.model；run_flags/timeout/agent 未设时沿用 opencode 配置。"
+      "notes": "judge 独立会话（独立 OPENCODE_DB/数据/状态/缓存目录、clean cwd）按 rubric 打分；model=null 时沿用 opencode.model；run_flags/timeout/agent 未设时沿用 opencode 配置。config_dir=null 时继承用户默认 opencode 配置（不隔离配置目录，避免 Agent not found）；显式设路径时经 OPENCODE_CONFIG_DIR 指定。"
     }
   },
   "evidence": {

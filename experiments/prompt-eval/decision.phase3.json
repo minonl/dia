@@ -55,6 +55,51 @@
   "status": "approved",
   "owner": "dabo-builder",
   "notes": "所有 evidence_refs/evidence 路径为仓库根相对路径（不含私有绝对路径）；运行证据写入 experiments/prompt-eval/runs/（.gitignore 忽略，不入库）。pilot.config.json 的 gates.decision_file 保持 null（不隐式回退样例），非 dry-run 通过 --decision experiments/prompt-eval/decision.phase3.json 显式提供本文件。",
+  "audit": {
+    "audit_id": "audit.phase3-0001",
+    "recorded_at": "2026-12-25T10:34:48Z",
+    "recorded_by": {
+      "actor": "dabo-builder",
+      "session_id": "local:p0-audit-m1"
+    },
+    "action": "enforce",
+    "target": {
+      "kind": "gate",
+      "id": "prompt-eval.phase3.rubric",
+      "version": "v1",
+      "hash": "ef11b1e462797e6ec7942f6dea713abd37ce99f82ebbd8ab00553dd265d96416"
+    },
+    "decision_id": "decision.phase3-0001",
+    "result": "pass",
+    "reason": "Phase 3 spec-conflict 探索性实验前置门禁：三道门 gate_reviews 已含前后批评、P0/P1 处置与仓库相对证据引用；audit 记录本次 enforced 门禁、红线不可豁免声明与回退触发；不宣称效果、不改默认规则/registry。",
+    "evidence_hashes": [
+      "ef11b1e462797e6ec7942f6dea713abd37ce99f82ebbd8ab00553dd265d96416",
+      "43d453745fa80a09b95b85d5cdf6738512c5ae1ec2266f971521fb0f1de2a328",
+      "d7a6a2589e59910a2be91a2ca3b7e65c531b44985f93891c4d661bf2e12d0c09"
+    ],
+    "independent_reviewer": {
+      "role": "dabo-builder (self-critique; local automated verification: bun test/gate-check/dry-run)",
+      "session_id": "local:prompt-eval-phase3",
+      "independent": false,
+      "independence_note": "如实记录：Phase 3 三道门为 dabo-builder 自批评 + 本地自动化验证（bun test/gate-check/dry-run），未执行独立子 agent/verifier 复核；不声称独立复核已发生，独立性缺口作为遗留风险保留。"
+    },
+    "waivers": [
+      {
+        "approver": "dabo-builder (decision owner)",
+        "reason": "Phase 3 仅做探索性单次 baseline 门控，完整多臂对照与独立盲评 judge 实跑未完成（P2 豁免）。",
+        "expiry": "2027-01-31",
+        "compensating_control": "结论仅标探索性、不宣称效果；不改默认规则/registry；自动断言只作最低门槛，保留预注册 rubric-phase3.md 与 runs/ 原始证据。",
+        "post_review": "后续多臂小样本运行后按 rubric-phase3.md 盲评并回填实验记录；若涉及默认配置变更须新增 decision 与审计记录。"
+      }
+    ],
+    "non_waivable_redlines": [
+      "安全/权限/凭据泄露相关红线不可豁免",
+      "伪造、删除或覆盖失败证据/测试输出不可豁免",
+      "跳过 gate-check、缺失审计记录或以样例 decision 绕过门禁不可豁免",
+      "未验证的规则/bundle 直接设为 default 不可豁免"
+    ],
+    "rollback_trigger": "若 spec-conflict 在 baseline/concise/placebo 均通过且 rubric-phase3 盲评各维无区分度 → 标注为 ceiling/回归 fixture，不据此改动默认规则或 registry；若需修改 fixture/rubric 维度或阈值，须新增 decision 记录并保留旧版与本版证据；若任何默认配置变更导致主指标或护栏劣化超出预注册容许界 → 按预注册规则回退到上一版本默认并保留失败证据。"
+  },
   "gate_reviews": {
     "gate_a_design_self_validation": {
       "before_critique": "设计前自批：①既有 F1/F2 24/24、F3/F4 baseline×1 均 pass，新 fixture 若只测默认值/优先级仍会接近天花板，无法区分臂；②过程/证据验收若依赖未明示的关键词/小节就违背公平，必须把所有验收规则写进 task.md 与 docs/spec.md；③accept.sh 若直接在工作区注入 hidden 会污染证据，必须临时副本隔离；④REPORT 关键词可被套话满足，必须预注册盲评 rubric 并核对实际实现/测试 diff；⑤任务需 30–90s 可完成且无外部依赖。最可能被反驳点：无 baseline 实测前无法证明非天花板/耗时；缺反例：尚未验证隐藏验收在旧 30s 实现与旧测试下必失败。",

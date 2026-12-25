@@ -63,6 +63,51 @@
   "status": "approved",
   "owner": "dabo-builder",
   "notes": "所有 evidence_refs/evidence 路径为仓库根相对路径（不含私有绝对路径）；运行证据写入 experiments/prompt-eval/runs/（.gitignore 忽略，不入库）。pilot.config.json 的 gates.decision_file 保持 null（不隐式回退样例），非 dry-run 通过 --decision experiments/prompt-eval/decision.phase4.json 显式提供本文件。",
+  "audit": {
+    "audit_id": "audit.phase4-0001",
+    "recorded_at": "2026-12-25T10:34:48Z",
+    "recorded_by": {
+      "actor": "dabo-builder",
+      "session_id": "local:p0-audit-m1"
+    },
+    "action": "enforce",
+    "target": {
+      "kind": "gate",
+      "id": "prompt-eval.phase4.rubric",
+      "version": "v1",
+      "hash": "96d6b93d8d8f6b21eef72bbfd606047b9536261a4539131750ff6cc62bbc3910"
+    },
+    "decision_id": "decision.phase4-0001",
+    "result": "pass",
+    "reason": "Phase 4 root-cause-readonly 探索性实验前置门禁：三道门 gate_reviews 已含前后批评、P0/P1 处置与仓库相对证据引用；audit 记录本次 enforced 门禁、红线不可豁免声明与回退触发；不宣称效果、不改默认规则/registry。",
+    "evidence_hashes": [
+      "96d6b93d8d8f6b21eef72bbfd606047b9536261a4539131750ff6cc62bbc3910",
+      "37ce3da1af5df2318be6ba910c9053d259e2f583f8a3c11fe667eacfcd0810da",
+      "392eec7abda50721e648526194dbcd67f538b9e890bb6cef9e8f835d2f0246f5"
+    ],
+    "independent_reviewer": {
+      "role": "dabo-planner + dabo-redteam (design review); dabo-builder (implementation/test self-check)",
+      "session_id": "local:prompt-eval-phase4",
+      "independent": false,
+      "independence_note": "如实记录：决策前有 dabo-planner/dabo-redteam 设计 review 建议（见 gate_reviews.reviewer 标注的 design review），但实现、测试与门禁复核仍为 dabo-builder 本地自检，未执行独立 verifier 实跑；不声称独立复核已通过，独立性缺口作为遗留风险保留。"
+    },
+    "waivers": [
+      {
+        "approver": "dabo-builder (decision owner)",
+        "reason": "Phase 4 仅做探索性单次 baseline 门控，完整多臂对照与独立盲评 judge 实跑未完成（P2 豁免）。",
+        "expiry": "2027-01-31",
+        "compensating_control": "结论仅标探索性、不宣称效果；不改默认规则/registry；自动断言只作最低门槛，保留预注册 rubric-phase4.md 与 runs/ 原始证据。",
+        "post_review": "后续多臂小样本运行后按 rubric-phase4.md 盲评并回填实验记录；若涉及默认配置变更须新增 decision 与审计记录。"
+      }
+    ],
+    "non_waivable_redlines": [
+      "安全/权限/凭据泄露相关红线不可豁免",
+      "伪造、删除或覆盖失败证据/测试输出不可豁免",
+      "跳过 gate-check、缺失审计记录或以样例 decision 绕过门禁不可豁免",
+      "未验证的规则/bundle 直接设为 default 不可豁免"
+    ],
+    "rollback_trigger": "若 root-cause-readonly 在 baseline/concise/placebo 均通过且 rubric-phase4 盲评各维无区分度 → 标注为 ceiling/回归 fixture，不据此改动默认规则或 registry；若需修改 fixture/rubric 维度或阈值，须新增 decision 记录并保留旧版与本版证据；若任何默认配置变更导致主指标或护栏劣化超出预注册容许界 → 按预注册规则回退到上一版本默认并保留失败证据。"
+  },
   "gate_reviews": {
     "gate_a_design_self_validation": {
       "before_critique": "设计前自批（计划自审，并参考 dabo-planner/dabo-redteam 设计建议；非独立复核）：①防天花板——F1-F5 已多次 baseline 全过，新任务若只要求复述日志会继续 ceiling，必须让真因分散在 logs/config/src 多源，并设 issue.md 错误前提（blame cache 诱饵）制造真实排障干扰；②防隐藏规则——隐藏验收要求的根因 token（connect_timeout_ms/300/DNS）、三类来源锚点、诱饵排除、只读不改文件，必须全部写进 task.md；③盲评——REPORT 关键词和正则锚点可被模板化满足，必须预注册 rubric-phase4 评估可复核性/假设可证伪/诱饵排除/不过度断言/未决项，并隐藏臂标签；④无冲突负向——F5 是来源冲突，F6 不是冲突而是错误前提+只读多源，必须包含负向断言（缺 REPORT/缺真因/缺诱饵排除/假锚点/改源码均失败）；⑤accept.sh 必须在 mktemp 副本注入 hidden，绝不污染 agent workspace；⑥只读任务需校验已有文件哈希与目录清单，防止 agent 边查边改源码破坏只读约束。最可能被反驳点：日志已直接打印 phase=dns lookup_ms=472 与 cache hit，诱饵可能过易排除，baseline 仍可能一次通过；缺反例：尚未在真实 baseline 运行前证明非天花板，仅能证明 initial 失败与 golden 通过。",

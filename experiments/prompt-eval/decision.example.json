@@ -43,6 +43,51 @@
   "status": "draft",
   "owner": "unassigned",
   "notes": "非 dry-run 的 run-pilot.ts 会在启动前通过 --decision 或配置 gates.decision_file 读取本类 decision 文件并强制运行 gate-check；本文件仅为结构样例（reviewer/证据均为占位），不是默认配置（pilot.config.json 的 gates.decision_file 默认为 null），不得作为默认绕过门禁的依据；正式实验请显式指定并替换为真实决策与证据。",
+  "audit": {
+    "audit_id": "audit.example-0001",
+    "recorded_at": "2026-12-25T10:34:48Z",
+    "recorded_by": {
+      "actor": "unassigned (example role)",
+      "session_id": "example"
+    },
+    "action": "enforce",
+    "target": {
+      "kind": "bundle",
+      "id": "concise-v0",
+      "version": "0.1",
+      "hash": "290d5c548c7756cbaed4d2e4769f380f3cf596ed9c69fad5713086dd900ddb6e"
+    },
+    "decision_id": "decision.example-0001",
+    "result": "pass",
+    "reason": "样例：记录门禁执行/决策审计字段与证据哈希；真实决策须填写实际 action/result/reason 与独立复核情况，不得用样例占位代替。",
+    "evidence_hashes": [
+      "c33a8cd6b0b1abe5da4456b332443424b8b2657ee2d30cc69ff69667471c8943",
+      "290d5c548c7756cbaed4d2e4769f380f3cf596ed9c69fad5713086dd900ddb6e"
+    ],
+    "independent_reviewer": {
+      "role": "independent-verifier (example)",
+      "session_id": "ses_example",
+      "model": "example/reviewer-model",
+      "independent": true,
+      "independence_note": "样例占位：独立 verifier 在独立会话按预注册 rubric 复核；真实记录须如实填写实际 session_id/model 与独立性依据，未独立复核时标 independent=false 并说明。"
+    },
+    "waivers": [
+      {
+        "approver": "decision-owner (example)",
+        "reason": "样例占位：演示非红线风险豁免/延期处置的记录格式（真实决策不得用样例代替）。",
+        "expiry": "2027-01-31",
+        "compensating_control": "样例占位：补偿控制（如限制范围、保留失败证据、增加监控/人工复核）。",
+        "post_review": "样例占位：到期或触发条件后复核并回写记录。"
+      }
+    ],
+    "non_waivable_redlines": [
+      "安全/权限/凭据泄露相关红线不可豁免",
+      "伪造、删除或覆盖失败证据/测试输出不可豁免",
+      "跳过 gate-check、缺失审计记录或以样例 decision 绕过门禁不可豁免",
+      "未验证的规则/bundle 直接设为 default 不可豁免"
+    ],
+    "rollback_trigger": "样例：若默认配置在主指标或护栏上出现预注册容许界之外的劣化，按预注册规则回退到上一版本默认 bundle 并保留证据；豁免到期/触发条件未复核则回退或升级决策。"
+  },
   "gate_reviews": {
     "gate_a_design_self_validation": {
       "before_critique": "样例：自问最可能被反驳点/缺哪个反例/失败原因 + 子 agent 批评",

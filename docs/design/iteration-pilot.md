@@ -58,6 +58,30 @@
 - 证据产物：预注册文件、run manifest、脱敏会话导出、盲评 rubric/结果、汇总表、commit sha；失败/淘汰/回退记录保留。
 - 样例 registry 与目录约定见 `experiments/prompt-eval/`。
 
+### 审计与记录要求（audit，最小可验证）
+
+规则/门禁强制等**体制性过程**（改规则/bundle、执行门禁、通过/拒绝、豁免/override）必须在 decision 中留下 `audit` 记录；`gate-check.ts` 将 `decision.audit` 与三道门一并校验，缺失/字段不全即退出 1（`run-pilot.ts` 非 dry-run 前置门禁复用同一校验）。最小字段：
+
+| 字段 | 说明 |
+|---|---|
+| `audit_id` | 审计记录稳定标识（非空） |
+| `recorded_at` | 记录时间（可解析 ISO 时间字符串） |
+| `recorded_by` | `{actor, session_id}` 或非空字符串；**用角色/会话标识，不写个人敏感信息** |
+| `action` | `rule_change` / `enforce` / `pass` / `reject` / `waive` / `override` 之一 |
+| `target` | `{kind: rule\|gate\|bundle, id, version, hash}`；`hash` 为 sha256（64 位十六进制） |
+| `decision_id` | 必填，且与 `decision.id` 一致 |
+| `result` | `pass` / `fail` / `reject` / `waived` 之一 |
+| `reason` | 门禁/决策/豁免理由（非空） |
+| `evidence_hashes` | 非空 sha256 数组（对仓库内相关证据文件计算，禁止空占位） |
+| `independent_reviewer` | 含 `role` 或 `session_id`/`model`、`independent` 布尔值与 `independence_note`；**如实记录实际复核情况，不得虚构独立复核** |
+| `waivers` | 数组（可空）；每项必须有 `approver`/`reason`/`expiry`/`compensating_control`/`post_review`，字段不全即拒绝 |
+| `non_waivable_redlines` | 非空字符串数组：明确**红线不可豁免**（安全/权限/凭据泄露、伪造/删除/覆盖失败证据、跳过门禁/缺失审计/样例绕过、未验证默认等） |
+| `rollback_trigger` | 回退触发条件（非空；与 decision 回退规则一致） |
+
+- **waiver 规则**：仅用于非红线风险的显式豁免/延期处置，必须写清审批角色、理由、到期时间/条件、补偿控制与事后复核（post_review）；到期或触发条件未复核须回退或升级新决策。红线一律不可豁免（validator 拒绝 `redline: true` 的 waiver；样例/模板不得作为绕过门禁依据）。
+- **私有存储 / 公开仓边界**：公开仓只保留脱敏的决策/审计元数据（角色标识、session 标识、文件 sha256、仓库相对路径）；真实运行日志、盲评结果、会话导出等放 `experiments/prompt-eval/runs/`（`.gitignore` 忽略，不入库）或私有存储；不得写入个人绝对路径、凭据或未脱敏个人信息。
+- **当前限制**：审计字段只做结构与一致性机检（存在性/格式/decision_id/红线声明），**不验证独立性身份真实性**，也不能替代人工复核；独立复核未发生时须在 `independent_reviewer` 如实标 `independent=false` 并在 `independence_note` 说明（如 Phase 3/4 的自批评情况）。`--tier light|full` 分层（轻量任务 vs full）暂未实现，当前所有 decision 按 full 校验；后续可在 CLI 增加 tier（light 只校验轻量自检 + audit 基本信息）并保持默认 full，见 `experiments/prompt-eval/README.md`。
+
 ## 6. 三道门与「批评与自我批评」闭环
 
 每个门都要有**前批评**与**后批评**：前=设计/计划自批 + 子 agent 批评（找反例、缺证据、最可能失败点）；后=结果自评 + 子 agent 独立复核/打分。批评与评分必须落证据（写 manifest/decision 或任务记录），不是口头仪式；P0/P1 必修，P2 必须处置（修 / 显式豁免+风险记录）；小任务可轻量填写，但不能跳过记录。
@@ -74,6 +98,6 @@
 - **前批评**：预注册评分 rubric（设计：清晰度/风险/可测性；实现：正确性/覆盖/范围/证据；文档：决策与证据完整度）；自评 + 子 agent 独立评分（盲评/红队），不达标回修。
 - **后批评**：对照设计做偏差检查 + 5 行复盘（偏差/根因/可复用规则/下一 backlog/回退触发）；把结论回写规则/文档，失败/豁免保留。
 
-**记录字段**（建议加入 manifest/decision）：`gate_a/b/c: {before_critique, after_critique, reviewer, score, p0_p1_fixed, p2_disposition, evidence_refs, decision}`。
+**记录字段**（建议加入 manifest/decision）：`gate_a/b/c: {before_critique, after_critique, reviewer, score, p0_p1_fixed, p2_disposition, evidence_refs, decision}`；decision 另须包含 §5 的 `audit` 审计记录。
 
-**自动检查**：`bun experiments/prompt-eval/gate-check.ts --decision <decision.json>` 校验 `gate_reviews` 三道门是否包含前后批评、reviewer、P0/P1 修复列表、P2 处置与证据引用；退出码 0 才可进入下一阶段/合并。`run-pilot.ts` 已在**非 dry-run 实验前强制接入**同一校验（复用导出的 `validateGateReviews`）：decision 由 `--decision <decision.json>` 或配置 `gates.decision_file` 提供（相对路径按 config 所在目录解析，CLI 优先）；配置默认 `gates.decision_file=null`（不隐式回退 `decision.example.json`），非 dry-run 必须显式 `--decision` 或在配置中显式配置真实 decision 文件；未显式提供/文件不可读/JSON 非法/`gate_reviews` 无效时拒绝运行（不写 run、不调模型）；`--dry-run` 允许跳过并在输出与 `manifest.gate_check.status=skipped_dry_run` 中注明；通过时记录 `gate_check`（`status=passed`、`decision_file`/`decision_sha`/`decision_id`）入 manifest。
+**自动检查**：`bun experiments/prompt-eval/gate-check.ts --decision <decision.json>` 校验 `gate_reviews` 三道门是否包含前后批评、reviewer、P0/P1 修复列表、P2 处置与证据引用，并校验 `decision.audit`（缺 audit / 缺 evidence_hashes / 缺独立 reviewer / waiver 字段不全等均失败）；退出码 0 才可进入下一阶段/合并。`run-pilot.ts` 已在**非 dry-run 实验前强制接入**同一校验（复用导出的 `validateDecision`，其组合 `validateGateReviews` + `validateAudit`）：decision 由 `--decision <decision.json>` 或配置 `gates.decision_file` 提供（相对路径按 config 所在目录解析，CLI 优先）；配置默认 `gates.decision_file=null`（不隐式回退 `decision.example.json`），非 dry-run 必须显式 `--decision` 或在配置中显式配置真实 decision 文件；未显式提供/文件不可读/JSON 非法/`gate_reviews` 或 `audit` 无效时拒绝运行（不写 run、不调模型）；`--dry-run` 允许跳过并在输出与 `manifest.gate_check.status=skipped_dry_run` 中注明；通过时记录 `gate_check`（`status=passed`、`decision_file`/`decision_sha`/`decision_id`/`audit_id`）入 manifest。

@@ -23,7 +23,7 @@ import {
   seededShuffle,
   sha256,
 } from "./eval-lib.ts";
-import { validateGateReviews } from "./gate-check.ts";
+import { validateDecision } from "./gate-check.ts";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_CONFIG = join(SCRIPT_DIR, "pilot.config.json");
@@ -46,6 +46,7 @@ interface GateCheckInfo {
   decision_file: string | null;
   decision_sha: string | null;
   decision_id: string | null;
+  audit_id: string | null;
   note: string;
 }
 
@@ -160,6 +161,7 @@ function evaluateGateCheck(args: CliArgs, cfg: Json, configDir: string): GateChe
       decision_file: decisionPath,
       decision_sha: null,
       decision_id: null,
+      audit_id: null,
       note: "dry-run 跳过 gate-check（skipped_dry_run）",
     };
     return { ok: true, info };
@@ -184,7 +186,7 @@ function evaluateGateCheck(args: CliArgs, cfg: Json, configDir: string): GateChe
     return {
       ok: false,
       error:
-        "gate-check 拒绝运行：非 dry-run 运行前必须提供有效 gate_reviews（见 docs/design/iteration-pilot.md §6）。" +
+        "gate-check 拒绝运行：非 dry-run 运行前必须提供有效 gate_reviews 与 audit 审计记录（见 docs/design/iteration-pilot.md §6）。" +
         "请通过 --decision <decision.json> 或配置 gates.decision_file 指定 decision 文件；" +
         "若只验证链路请加 --dry-run（dry-run 会跳过门禁并在 manifest 注明）。",
     };
@@ -210,7 +212,7 @@ function evaluateGateCheck(args: CliArgs, cfg: Json, configDir: string): GateChe
     };
   }
 
-  const errs = validateGateReviews(doc);
+  const errs = validateDecision(doc);
   if (errs.length) {
     return {
       ok: false,
@@ -222,13 +224,24 @@ function evaluateGateCheck(args: CliArgs, cfg: Json, configDir: string): GateChe
     doc && typeof doc === "object" && !Array.isArray(doc) && typeof (doc as Json).id === "string"
       ? ((doc as Json).id as string)
       : null;
+  const auditId =
+    doc &&
+    typeof doc === "object" &&
+    !Array.isArray(doc) &&
+    (doc as Json).audit &&
+    typeof (doc as Json).audit === "object" &&
+    !Array.isArray((doc as Json).audit) &&
+    typeof (doc as Json).audit.audit_id === "string"
+      ? ((doc as Json).audit.audit_id as string)
+      : null;
   const info: GateCheckInfo = {
     status: "passed",
     required: true,
     decision_file: decisionPath,
     decision_sha: sha256(decisionText),
     decision_id: decisionId,
-    note: "gate-check OK: 3 gates before/after critiques + evidence present",
+    audit_id: auditId,
+    note: "gate-check OK: 3 gates before/after critiques + audit record + evidence present",
   };
   return { ok: true, info };
 }

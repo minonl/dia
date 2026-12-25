@@ -224,10 +224,39 @@ function gateReview(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function auditRecord(overrides: Record<string, unknown> = {}) {
+  return {
+    audit_id: "audit.test-0001",
+    recorded_at: "2026-12-25T10:34:48Z",
+    recorded_by: { actor: "dabo-builder", session_id: "local:test" },
+    action: "enforce",
+    target: { kind: "gate", id: "prompt-eval.test-gate", version: "v1", hash: "a".repeat(64) },
+    decision_id: "decision.test-0001",
+    result: "pass",
+    reason: "test audit reason: gate enforced with evidence hashes",
+    evidence_hashes: ["b".repeat(64)],
+    independent_reviewer: {
+      role: "dabo-verifier",
+      session_id: "ses_verify",
+      independent: true,
+      independence_note: "test fixture: independent verifier session reviewed decision",
+    },
+    waivers: [],
+    non_waivable_redlines: ["redline cannot be waived"],
+    rollback_trigger: "test rollback trigger",
+    ...overrides,
+  };
+}
+
 function validDecisionDoc(overrides: Record<string, unknown> = {}) {
+  const id = typeof overrides.id === "string" ? overrides.id : "decision.test-0001";
   return {
     id: "decision.test-0001",
     ...overrides,
+    audit: auditRecord({
+      decision_id: id,
+      ...((overrides.audit as Record<string, unknown>) || {}),
+    }),
     gate_reviews: {
       gate_a_design_self_validation: gateReview(),
       gate_b_test_coverage_review: gateReview(),

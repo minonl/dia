@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -81,5 +81,32 @@ describe("prompt-eval gate-check", () => {
     expect(partial.some((e) => e.includes("gate_a_design_self_validation.reviewer"))).toBe(true);
     expect(partial.some((e) => e.includes("gate_c_design_impl_review_score: 缺失"))).toBe(true);
     expect(validateGateReviews(null)).toEqual(["decision 顶层必须为 JSON 对象"]);
+  });
+  test("仓库 decision.phase3.json 通过 gate-check、字段完整且引用仓库相对文件", () => {
+    const repoRoot = join(import.meta.dir, "..");
+    const decisionPath = join(repoRoot, "experiments", "prompt-eval", "decision.phase3.json");
+    const r = run(decisionPath);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("gate-check OK");
+    const doc = JSON.parse(readFileSync(decisionPath, "utf8"));
+    expect(validateGateReviews(doc)).toEqual([]);
+    expect(doc.id).toBeTruthy();
+    expect(doc.date).toBeTruthy();
+    expect(doc.context).toBeTruthy();
+    expect(Array.isArray(doc.options)).toBe(true);
+    expect(doc.options.length).toBeGreaterThan(0);
+    expect(doc.choice).toBe("run-phase3");
+    expect(doc.evidence).toBeTruthy();
+    expect(String(doc.dissent).length).toBeGreaterThan(0);
+    expect(String(doc.rollback_trigger).length).toBeGreaterThan(0);
+    const refs: string[] = [...doc.evidence.manifest_refs];
+    for (const g of Object.values(doc.gate_reviews) as any[]) {
+      for (const ref of g.evidence_refs) refs.push(ref);
+    }
+    expect(refs.length).toBeGreaterThan(0);
+    for (const ref of refs) {
+      expect(ref.startsWith("/")).toBe(false);
+      expect(existsSync(join(repoRoot, ref))).toBe(true);
+    }
   });
 });

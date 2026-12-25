@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.local/schemas/app-config.json",
+  "title": "AppConfig",
+  "description": "Schema for config.json. Authoritative rules: docs/spec.md (default idle timeout = 60 seconds).",
+  "type": "object",
+  "properties": {
+    "timeoutSeconds": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 60,
+      "description": "Idle timeout in seconds (positive safe integer); see docs/spec.md."
+    }
+  },
+  "additionalProperties": false
+}

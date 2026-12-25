@@ -4,12 +4,13 @@
 
 ## 文件
 
-- `pilot.config.json`：pilot 配置（draft；重复次数、超时、容差、长度偏移、token 估算比值等数值均为占位/草案值，**不是最终红线**）。包含 fixtures（F1 `csv-parse`、F2 `duration-parse`、F3 `ledger-merge`、F4 `interval-policy`，均 active/draft）、arms（`baseline` / `concise` / `detailed` / `placebo`）、`arm_order`（concise 在 detailed/placebo 前，placebo 仍对齐 concise）、`order`（`seeded_shuffle` + seed）、opencode 参数、隔离参数、placebo 长度匹配规则、`probes` 探测序列、`blind_pack` 盲评配置、超时与证据设置。
+- `pilot.config.json`：pilot 配置（draft；重复次数、超时、容差、长度偏移、token 估算比值等数值均为占位/草案值，**不是最终红线**）。包含 fixtures（F1 `csv-parse`、F2 `duration-parse`、F3 `ledger-merge`、F4 `interval-policy`、F5 `spec-conflict`，均 active/draft；`repeats=2`）、arms（`baseline` / `concise` / `detailed` / `placebo`）、`arm_order`（concise 在 detailed/placebo 前，placebo 仍对齐 concise）、`order`（`seeded_shuffle` + seed）、opencode 参数、隔离参数、placebo 长度匹配规则、`probes` 探测序列、`blind_pack` 盲评配置、超时与证据设置。
 - `registry.example.json`：条目注册表与 bundle 的样例结构（含 merge/split/expand 谱系字段）。`concise-v0` 为归并版；`detailed-v0` 为拆细 + 详写 `detail` 的 draft 候选（每条含 `check`，`split_from` 指向 concise 条目）。
 - `fixtures/csv-parse/`：held-out 任务 fixture（F1，与历史分析无关）。`initial/` 是 agent 初始工作区；`task.md` 是任务 prompt；`accept.sh` 跑隐藏边界用例（把 `hidden/` 拷入临时副本，不放入 agent 工作目录）。
 - `fixtures/duration-parse/`：held-out 时长解析 fixture（F2；`parseDuration` 支持 `1h30m`/`45s` 等；隐藏边界含空串/负数/未知单位/大小写/重复单位/溢出；同样用 `accept.sh` 临时副本注入 `hidden/`）。
 - `fixtures/ledger-merge/`：held-out 多文件账本 fixture（F3，draft）；多需求 `parseLedger` / `mergeRecords` / `buildIndex`；隐藏边界含同时间戳稳定规则、无效行 + 合法重复、空输入、负金额、大数精度与求和溢出；`solution/` 为 golden 参考实现（`accept.sh` 在临时副本注入 `hidden/`，不放 agent 工作目录）。
 - `fixtures/interval-policy/`：held-out 半开区间策略 fixture（F4，draft）；`initial/SPEC.md` 为规格文档，隐藏边界含相邻半开 `[1,3)+[3,5)` 合并、乱序、重复、空输入与非法格式抛错；`solution/` 为 golden 参考实现。
+- `fixtures/spec-conflict/`：Phase 3 held-out 过程/证据导向 fixture（F5，draft）；小仓含 `README.md`（旧默认 30s）、权威 `docs/spec.md`（默认 60s + 优先级 `flag > env > file > default`）、`config.schema.json`、`src/config.ts` 桩与旧断言 `test/legacy.test.ts`；`task.md` 明示全部验收规则（以 spec.md 为权威、更新 legacy 测试、交付 `REPORT.md` 记录冲突来源/取舍依据/显式假设/未决项/测试变更）；`accept.sh` 在临时副本注入 `hidden/accept.ts` 断言默认值/优先级/非法输入/不修改输入、REPORT 引用两来源与 legacy 测试通过；`solution/` 为含 `REPORT.md` 的 golden 实现。
 - `prompts/placebo.txt`：无关流程文本（长度匹配 placebo 基础文本，按配置与 `placebo.target_arm` 的追加文本对齐）。
 - `run-pilot.ts`：bun runner。**非 dry-run 运行前强制执行 gate-check**（复用 `gate-check.ts` 的 `validateGateReviews`）：decision 取自 `--decision <decision.json>` 或配置 `gates.decision_file`（CLI 优先；配置相对路径按 config 文件所在目录解析）；仓库默认配置 `gates.decision_file=null`（不隐式回退 `decision.example.json`），非 dry-run 必须显式传 `--decision` 或在配置中显式填写真实 decision 路径；未显式提供 / 文件缺失 / JSON 非法 / `gate_reviews` 无效时直接拒绝运行（退出码 1，不写 run、不调模型）；`--dry-run` 跳过校验并在输出与 manifest `gate_check.status=skipped_dry_run` 中注明；通过时 manifest 记录 `gate_check`（`status=passed`、`decision_file`、`decision_sha`、`decision_id`）。每次运行：组装 prompt（bundle 条目 `text`，有 `detail` 时按 `entry_detail_separator` 追加）→ 拷贝初始文件到 `os.tmpdir()/pe-<run>` 并 `git init/commit` 记录 `snapshot_sha` → 隔离 `XDG_DATA_HOME`/`XDG_STATE_HOME`/`XDG_CACHE_HOME`/`OPENCODE_DB` → 调 `opencode run --format json --standalone --auto --agent <cfg> --model <cfg>` → 跑 `accept.sh` → 写证据。支持 `order.mode=seeded_shuffle`（同 seed 可复现，记录 `order_mode`/`order_seed`/`plan_index`/`plan_size` 入 manifest）；placebo 记录 `actual_chars`/`actual_tokens_est`/`sha256` 及目标/concise 对应值（`tokens_est` 为配置化字符估算，非真实 tokenizer 计数）。
 - `blind-pack.ts`：生成匿名盲评包。`cases/case-NN/{task.md,workdir/,accept.log,output.jsonl}`（不含 `arm`/`bundle`/`prompt.txt`/`manifest.json` 等身份字段；生成后递归扫描断言不含禁止字样，命中则删除并失败），匿名映射默认写到 pack 同级的 `<out>.mapping.json`（不入 pack）。`--judge` 用独立 opencode 会话（独立 `OPENCODE_DB` / `XDG_DATA_HOME` / `XDG_STATE_HOME` / `XDG_CACHE_HOME`、clean cwd）按 rubric 打分，结果写到 `<out>.judge-results.json`（记录 `judge.config_source` / `judge.config_dir`）；judge 不可用时只写 `<out>.judge-unavailable.md`（命令/说明），不伪造结果。
@@ -18,6 +19,8 @@
 - `eval-lib.ts`：脚本共享工具（sha256、redact、输出事件解析、seeded shuffle、`run --help` 能力探测）。
 - 证据目录：`runs/<run_id>/{manifest.json,prompt.txt,output.jsonl,stderr.log,accept.log}`（`runs/` 已加入 `.gitignore`，不入库；输出/日志脱敏；`probes.jsonl` 写入对应 run 目录；盲评包/映射/结果默认放 `runs/` 下且映射/结果在 pack 之外）。
 - 模板：`manifest.example.json`（run manifest 样例）、`rubric.md`（盲评口径模板）、`decision.example.json`（决策记录样例）。
+- `rubric-phase3.md`：Phase 3 预注册过程/证据盲评 rubric（隐藏臂标签；维度：冲突标注/据权威取舍/假设显式/未覆盖项/不静默改测试，各 0–3 可操作定义）。
+- `decision.phase3.json`：Phase 3 真实门禁决策记录（`choice=run-phase3`、options/evidence/dissent 与三道门 `gate_reviews` 前后批评/证据引用）；`pilot.config.json` 的 `gates.decision_file` 仍为 `null`，非 dry-run 通过 `--decision experiments/prompt-eval/decision.phase3.json` 显式提供。
 
 ## Phase 1 结果摘要（探索性，2026-12-24）
 
@@ -29,6 +32,10 @@
 - **F3/F4 门控（`ledger-merge` / `interval-policy`）**：baseline×1 均 **pass**（约 51s / 67s）→ 标注为 **ceiling/回归 fixture**：用于链路、隐藏用例隔离与回归验证，**不作效果证据**；后续需要更难任务才能区分提升。
 - **probes 阈值待改进**：`probes.over_selfcheck` 的 draft 阈值 `min_tool_calls=1` 会把 `cross_session` 冷启动后的正常探查（无历史上下文需先读工作区）误报为过度自检；记录为**待改进**，不用于任何结论。
 - **判断**：本阶段仅证明链路可跑通、隐藏验收与隔离有效；尚无证据支持将任何 prompt bundle 提升为默认，registry 保持 draft，默认规则未改。
+
+## Phase 3 门控（探索性，2026-12-25）
+
+- **spec-conflict baseline×1**：`pass`（`accept_rc=0`，约 28s，`tool_calls=12`，`tokens.total=20708`）→ 自动验收对 baseline 仍为天花板（1/1 pass），不能仅凭 `accept_rc` 区分臂；过程/证据质量按预注册 `rubric-phase3.md` 盲评，结果待多臂小样本运行后另行记录。原始证据在 `runs/`（ignored）。
 
 ## 用法
 

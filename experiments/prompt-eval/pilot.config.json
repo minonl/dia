@@ -9,7 +9,7 @@
   },
   "gates": {
     "decision_file": null,
-    "notes": "默认 decision_file=null：禁止用样例 decision.example.json 作为隐式默认绕过门禁。非 dry-run 运行前强制执行 gate-check（见 docs/design/iteration-pilot.md §6）：必须显式提供有效的 \"--decision <decision.json>\"，或在配置中显式填写真实决策记录的 gates.decision_file（相对路径按本配置文件所在目录解析）；CLI --decision 优先于配置。未显式提供（decision_file=null/未配置）、文件缺失、JSON 非法或 gate_reviews 无效均拒绝运行（退出码 1，不写 run、不调模型）；仅 --dry-run 允许跳过并在输出与 manifest.gate_check.status=skipped_dry_run 中注明。decision.example.json 仅为结构样例，不能作为正式实验门禁依据。"
+    "notes": "默认 decision_file=null：禁止用样例 decision.example.json 作为隐式默认绕过门禁。非 dry-run 运行前强制执行 gate-check（见 docs/design/iteration-pilot.md §6）：必须显式提供有效的 \"--decision <decision.json>\"，或在配置中显式填写真实决策记录的 gates.decision_file（相对路径按本配置文件所在目录解析）；CLI --decision 优先于配置。未显式提供（decision_file=null/未配置）、文件缺失、JSON 非法或 gate_reviews/audit 无效均拒绝运行（退出码 1，不写 run、不调模型）；仅 --dry-run 允许跳过并在输出与 manifest.gate_check.status=skipped_dry_run 中注明。decision.example.json 仅为结构样例，不能作为正式实验门禁依据。"
   },
   "fixtures": [
     {

@@ -46,29 +46,41 @@
     "gate_a_design_self_validation": {
       "before_critique": "样例：自问最可能被反驳点/缺哪个反例/失败原因 + 子 agent 批评",
       "after_critique": "样例：独立复核设计可测、P2 处置",
-      "reviewer": "",
-      "score": null,
+      "reviewer": "independent-verifier (example)",
+      "score": 3,
       "p0_p1_fixed": [],
-      "p2_disposition": [],
-      "evidence_refs": []
+      "p2_disposition": [
+        "documented limitation (example)"
+      ],
+      "evidence_refs": [
+        "experiments/prompt-eval/manifest.example.json"
+      ]
     },
     "gate_b_test_coverage_review": {
       "before_critique": "样例：测试计划批评（真实路径/失败/超时/降级/负向/区分度/全量命令）",
       "after_critique": "样例：全量测试+覆盖证据+独立复核；未覆盖显式列出",
-      "reviewer": "",
-      "score": null,
+      "reviewer": "independent-verifier (example)",
+      "score": 3,
       "p0_p1_fixed": [],
-      "p2_disposition": [],
-      "evidence_refs": []
+      "p2_disposition": [
+        "documented limitation (example)"
+      ],
+      "evidence_refs": [
+        "experiments/prompt-eval/manifest.example.json"
+      ]
     },
     "gate_c_design_impl_review_score": {
       "before_critique": "样例：预注册 rubric 自评+子 agent 独立评分",
       "after_critique": "样例：设计 vs 实现偏差检查+5 行复盘+回写规则",
-      "reviewer": "",
-      "score": null,
+      "reviewer": "independent-verifier (example)",
+      "score": 3,
       "p0_p1_fixed": [],
-      "p2_disposition": [],
-      "evidence_refs": []
+      "p2_disposition": [
+        "documented limitation (example)"
+      ],
+      "evidence_refs": [
+        "experiments/prompt-eval/manifest.example.json"
+      ]
     }
   }
 }

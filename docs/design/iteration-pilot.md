@@ -75,3 +75,5 @@
 - **后批评**：对照设计做偏差检查 + 5 行复盘（偏差/根因/可复用规则/下一 backlog/回退触发）；把结论回写规则/文档，失败/豁免保留。
 
 **记录字段**（建议加入 manifest/decision）：`gate_a/b/c: {before_critique, after_critique, reviewer, score, p0_p1_fixed, p2_disposition, evidence_refs, decision}`。
+
+**自动检查**：`bun experiments/prompt-eval/gate-check.ts --decision <decision.json>` 校验 `gate_reviews` 三道门是否包含前后批评、reviewer、P0/P1 修复列表、P2 处置与证据引用；退出码 0 才可进入下一阶段/合并。

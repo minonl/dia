@@ -36,6 +36,7 @@ interface CliArgs {
   dryRun: boolean;
   fixtures: string[] | null;
   arms: string[] | null;
+  configArms: string[] | null;
   repeats: number | null;
   decision: string | null;
 }
@@ -106,6 +107,7 @@ function parseArgs(argv: string[]): CliArgs {
     dryRun: false,
     fixtures: null,
     arms: null,
+    configArms: null,
     repeats: null,
     decision: null,
   };
@@ -124,7 +126,10 @@ function parseArgs(argv: string[]): CliArgs {
     else if (a.startsWith("--fixtures=")) args.fixtures = parseCsvList(a.slice("--fixtures=".length), "--fixtures");
     else if (a === "--arms") args.arms = parseCsvList(takeValue("--arms"), "--arms");
     else if (a.startsWith("--arms=")) args.arms = parseCsvList(a.slice("--arms=".length), "--arms");
-    else if (a === "--repeats") args.repeats = parsePositiveInt(takeValue("--repeats"), "--repeats");
+    else if (a === "--config-arms") args.configArms = parseCsvList(takeValue("--config-arms"), "--config-arms");
+    else if (a.startsWith("--config-arms=")) {
+      args.configArms = parseCsvList(a.slice("--config-arms=".length), "--config-arms");
+    } else if (a === "--repeats") args.repeats = parsePositiveInt(takeValue("--repeats"), "--repeats");
     else if (a.startsWith("--repeats=")) args.repeats = parsePositiveInt(a.slice("--repeats=".length), "--repeats");
     else if (a === "--decision") args.decision = resolve(takeValue("--decision"));
     else if (a.startsWith("--decision=")) args.decision = resolve(a.slice("--decision=".length));
@@ -325,6 +330,327 @@ function formatBundleEntries(bundle: BundleInfo, cfg: Json): string {
     .join(entrySep);
 }
 
+type PromptArmType = "task_only" | "task_plus_bundle" | "task_plus_placebo";
+
+interface PromptPackInfo {
+  id: string;
+  version: string | null;
+  status: string | null;
+  hash: string;
+  text: string;
+  source: string;
+}
+
+interface ParamRecord {
+  name: string;
+  value: unknown;
+  supported: boolean;
+  applied: boolean;
+  status: "supported/applied" | "unsupported/recorded";
+  flag?: string;
+}
+
+interface ResolvedArm {
+  name: string;
+  source: "arms" | "config_arms";
+  configArmId: string | null;
+  rawEntry: Json;
+  baseArm: string | null;
+  armType: string;
+  promptType: PromptArmType;
+  bundleId: string | null;
+  promptPackId: string | null;
+  effectiveAgent: string;
+  effectiveModel: string;
+  effectiveVariant: string | null;
+  effectiveModelSpec: string;
+  modelProfile: string | null;
+  modelProfileSource: string;
+  modelProfileBase: string | null;
+  thinkingInfo: Json;
+  paramsRequested: Record<string, unknown>;
+  paramRecords: ParamRecord[];
+  paramArgs: string[];
+  promptPack: PromptPackInfo | null;
+  configSnapshot: Json | null;
+  configSnapshotHash: string | null;
+}
+
+function resolvePromptType(
+  typeRaw: unknown,
+  bundleIdRaw: unknown,
+  label: string,
+): { promptType: PromptArmType; bundleId: string | null } {
+  const t = String(typeRaw ?? "");
+  if (t === "task_only" || t === "model_profile") return { promptType: "task_only", bundleId: null };
+  if (t === "task_plus_bundle") {
+    if (typeof bundleIdRaw !== "string" || !bundleIdRaw.trim()) throw new Error(`${label} 缺少 bundle_id`);
+    return { promptType: "task_plus_bundle", bundleId: bundleIdRaw };
+  }
+  if (t === "task_plus_placebo") return { promptType: "task_plus_placebo", bundleId: null };
+  throw new Error(`${label} 未知 arm/配置臂 type: ${t || "(空)"}`);
+}
+
+function readParamFlags(cfg: Json): Record<string, string> {
+  const raw = cfg.opencode?.param_flags;
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) throw new Error("opencode.param_flags 必须为对象");
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v !== "string" || !v.trim()) throw new Error(`opencode.param_flags.${k} 必须为非空字符串`);
+    out[k] = v;
+  }
+  return out;
+}
+
+function resolveParams(
+  rawParams: unknown,
+  paramFlags: Record<string, string>,
+  label: string,
+): { params: Record<string, unknown>; paramRecords: ParamRecord[]; paramArgs: string[] } {
+  const params: Record<string, unknown> = {};
+  if (rawParams !== undefined && rawParams !== null) {
+    if (typeof rawParams !== "object" || Array.isArray(rawParams)) {
+      throw new Error(`${label} 的 params 必须为对象`);
+    }
+    for (const [k, v] of Object.entries(rawParams as Record<string, unknown>)) params[k] = v;
+  }
+  const paramRecords: ParamRecord[] = [];
+  const paramArgs: string[] = [];
+  for (const [name, value] of Object.entries(params)) {
+    const flag = paramFlags[name];
+    if (flag) {
+      paramRecords.push({ name, value, supported: true, applied: true, status: "supported/applied", flag });
+      if (value !== null && value !== undefined) paramArgs.push(flag, String(value));
+    } else {
+      paramRecords.push({ name, value, supported: false, applied: false, status: "unsupported/recorded" });
+    }
+  }
+  return { params, paramRecords, paramArgs };
+}
+
+function resolveModelSpec(
+  modelRaw: unknown,
+  variantRaw: unknown,
+  label: string,
+): { model: string; variant: string | null; spec: string } {
+  if (typeof modelRaw !== "string" || !modelRaw.trim()) throw new Error(`${label} 缺少 model`);
+  let model = modelRaw;
+  let variant: string | null;
+  if (variantRaw === null || variantRaw === undefined || variantRaw === "") variant = null;
+  else if (typeof variantRaw === "string") variant = variantRaw;
+  else throw new Error(`${label} 的 variant 必须为字符串或 null`);
+  const idx = model.indexOf("#");
+  if (idx >= 0) {
+    const embedded = model.slice(idx + 1);
+    model = model.slice(0, idx);
+    if (!model) throw new Error(`${label} 的 model 非法: ${modelRaw}`);
+    if (variant !== null && variant !== embedded) {
+      throw new Error(`${label} 的 model 已包含 #${embedded}，不能再指定 variant=${variant}`);
+    }
+    variant = embedded || null;
+  }
+  return { model, variant, spec: variant ? `${model}#${variant}` : model };
+}
+
+function resolvePromptPack(registry: Json, cfg: Json, configDir: string, packId: string): PromptPackInfo {
+  const sources: Json[] = [];
+  if (Array.isArray(registry?.prompt_packs)) sources.push(...registry.prompt_packs);
+  if (Array.isArray(cfg?.prompt_packs)) sources.push(...cfg.prompt_packs);
+  const pack = sources.find((p: Json) => p && p.id === packId);
+  if (!pack) throw new Error(`找不到 prompt_pack: ${packId}`);
+  let text: string;
+  let source: string;
+  if (typeof pack.text === "string") {
+    text = pack.text;
+    source = "inline";
+  } else if (typeof pack.file === "string" && pack.file.trim().length > 0) {
+    text = readFileSync(resolveFrom(configDir, pack.file), "utf8");
+    source = pack.file;
+  } else {
+    throw new Error(`prompt_pack ${packId} 缺少 text 或 file`);
+  }
+  if (!text.length) throw new Error(`prompt_pack ${packId} 文本为空`);
+  const version = typeof pack.version === "string" ? pack.version : null;
+  const status = typeof pack.status === "string" ? pack.status : null;
+  const hash = sha256(JSON.stringify({ id: pack.id as string, version, text }));
+  return { id: pack.id as string, version, status, hash, text, source };
+}
+
+function resolveAllArms(cfg: Json, configDir: string): Record<string, ResolvedArm> {
+  const arms =
+    cfg.arms && typeof cfg.arms === "object" && !Array.isArray(cfg.arms)
+      ? (cfg.arms as Record<string, Json>)
+      : {};
+  let configArms: Json[] = [];
+  if (cfg.config_arms !== undefined && cfg.config_arms !== null) {
+    if (!Array.isArray(cfg.config_arms)) throw new Error("config_arms 必须为数组");
+    configArms = cfg.config_arms;
+  }
+  const paramFlags = readParamFlags(cfg);
+  const thinkingSupport =
+    typeof cfg.opencode?.thinking_support === "string" && cfg.opencode.thinking_support.trim().length > 0
+      ? cfg.opencode.thinking_support.trim()
+      : "unsupported/recorded";
+  const thinkingNote =
+    typeof cfg.opencode?.thinking_note === "string"
+      ? cfg.opencode.thinking_note
+      : "thinking 仅记录，不传给 opencode";
+  const defaultAgent = String(cfg.opencode?.agent ?? "");
+  const defaultModel = String(cfg.opencode?.model ?? "");
+  const defaultVariantRaw = cfg.opencode?.variant ?? null;
+  const out: Record<string, ResolvedArm> = {};
+
+  const buildCommon = (
+    name: string,
+    source: ResolvedArm["source"],
+    entry: Json,
+    configArmId: string | null,
+    baseArm: string | null,
+    armType: string,
+    promptType: PromptArmType,
+    bundleId: string | null,
+  ): ResolvedArm => {
+    const label = configArmId ? `config_arm ${configArmId}` : `arm ${name}`;
+    const agentRaw = entry.agent === undefined || entry.agent === null || entry.agent === "" ? defaultAgent : entry.agent;
+    if (typeof agentRaw !== "string" || !agentRaw.trim()) throw new Error(`${label} 缺少 agent`);
+    const modelRaw = entry.model === undefined || entry.model === null || entry.model === "" ? defaultModel : entry.model;
+    const variantRaw =
+      Object.prototype.hasOwnProperty.call(entry, "variant") && entry.variant !== undefined
+        ? entry.variant
+        : defaultVariantRaw;
+    const mv = resolveModelSpec(modelRaw, variantRaw, label);
+    const thinkingReqRaw = entry.thinking ?? null;
+    if (thinkingReqRaw !== null && typeof thinkingReqRaw !== "string") {
+      throw new Error(`${label} 的 thinking 必须为字符串或 null`);
+    }
+    const thinkingReq = thinkingReqRaw && thinkingReqRaw.length > 0 ? thinkingReqRaw : null;
+    const { params, paramRecords, paramArgs } = resolveParams(entry.params, paramFlags, label);
+    let promptPackId: string | null = null;
+    if (entry.prompt_pack !== undefined && entry.prompt_pack !== null) {
+      if (typeof entry.prompt_pack !== "string" || !entry.prompt_pack.trim()) {
+        throw new Error(`${label} 的 prompt_pack 必须为非空字符串或 null`);
+      }
+      promptPackId = entry.prompt_pack;
+    }
+    const thinkingInfo = {
+      requested: thinkingReq,
+      applied: false,
+      status: thinkingReq === null ? "not_set" : thinkingSupport,
+      note: thinkingNote,
+    };
+    const baseProfile =
+      typeof cfg.opencode?.model_profile === "string" && cfg.opencode.model_profile.trim().length > 0
+        ? cfg.opencode.model_profile.trim()
+        : null;
+    const isConfigArm = source === "config_arms" && configArmId !== null;
+    const modelProfile = isConfigArm ? `config_arm:${configArmId}` : baseProfile;
+    const modelProfileSource = isConfigArm ? "config_arm" : baseProfile ? "opencode.model_profile" : "none";
+    return {
+      name,
+      source,
+      configArmId,
+      rawEntry: entry,
+      baseArm,
+      armType,
+      promptType,
+      bundleId,
+      promptPackId,
+      effectiveAgent: agentRaw,
+      effectiveModel: mv.model,
+      effectiveVariant: mv.variant,
+      effectiveModelSpec: mv.spec,
+      modelProfile,
+      modelProfileSource,
+      modelProfileBase: baseProfile,
+      thinkingInfo,
+      paramsRequested: params,
+      paramRecords,
+      paramArgs,
+      promptPack: null,
+      configSnapshot: null,
+      configSnapshotHash: null,
+    };
+  };
+
+  for (const [name, entry] of Object.entries(arms)) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw new Error(`arm ${name} 必须为对象`);
+    const armType = String(entry.type ?? "");
+    const { promptType, bundleId } = resolvePromptType(armType, entry.bundle_id, `arm ${name}`);
+    out[name] = buildCommon(name, "arms", entry, null, null, armType, promptType, bundleId);
+  }
+
+  const seen = new Set<string>();
+  for (const ca of configArms) {
+    if (!ca || typeof ca !== "object" || Array.isArray(ca)) throw new Error("config_arms 条目必须为对象");
+    const id = ca.id;
+    if (typeof id !== "string" || !id.trim()) throw new Error("config_arms 条目缺少 id");
+    if (out[id]) throw new Error(`config_arms id 与已有 arm 冲突: ${id}`);
+    if (seen.has(id)) throw new Error(`config_arms id 重复: ${id}`);
+    seen.add(id);
+    const baseArm = typeof ca.base_arm === "string" && ca.base_arm.trim() ? ca.base_arm : null;
+    if (!baseArm && !ca.type) throw new Error(`config_arm ${id} 需要 base_arm 或 type`);
+    let armType: string;
+    let promptType: PromptArmType;
+    let bundleId: string | null;
+    if (baseArm) {
+      const baseEntry = arms[baseArm];
+      if (!baseEntry) throw new Error(`config_arm ${id} 的 base_arm 不存在: ${baseArm}`);
+      const baseResolved = resolvePromptType(String(baseEntry.type ?? ""), baseEntry.bundle_id, `arm ${baseArm}`);
+      promptType = baseResolved.promptType;
+      bundleId = baseResolved.bundleId;
+      armType = typeof ca.type === "string" && ca.type.trim() ? ca.type : String(baseEntry.type ?? "");
+    } else {
+      if (typeof ca.type !== "string" || !ca.type.trim()) throw new Error(`config_arm ${id} 缺少 type`);
+      const r = resolvePromptType(ca.type, ca.bundle_id, `config_arm ${id}`);
+      promptType = r.promptType;
+      bundleId = r.bundleId;
+      armType = ca.type;
+    }
+    out[id] = buildCommon(id, "config_arms", ca, id, baseArm, armType, promptType, bundleId);
+  }
+  return out;
+}
+
+function hydrateArm(arm: ResolvedArm, registry: Json, cfg: Json, configDir: string): ResolvedArm {
+  if (arm.promptPack === null && arm.promptPackId) {
+    arm.promptPack = resolvePromptPack(registry, cfg, configDir, arm.promptPackId);
+  }
+  if (arm.configArmId && arm.configSnapshot === null) {
+    arm.configSnapshot = {
+      config_arm_id: arm.configArmId,
+      entry: arm.rawEntry,
+      resolved: {
+        base_arm: arm.baseArm,
+        arm_type: arm.armType,
+        prompt_type: arm.promptType,
+        bundle_id: arm.bundleId,
+        prompt_pack: arm.promptPack
+          ? {
+              id: arm.promptPack.id,
+              version: arm.promptPack.version,
+              status: arm.promptPack.status,
+              hash: arm.promptPack.hash,
+            }
+          : null,
+        effective_agent: arm.effectiveAgent,
+        effective_model: arm.effectiveModel,
+        effective_variant: arm.effectiveVariant,
+        effective_model_spec: arm.effectiveModelSpec,
+        model_profile: arm.modelProfile,
+        model_profile_source: arm.modelProfileSource,
+        model_profile_base: arm.modelProfileBase,
+        thinking: arm.thinkingInfo,
+        params_requested: arm.paramsRequested,
+        param_records: arm.paramRecords,
+        param_args: arm.paramArgs,
+      },
+    };
+    arm.configSnapshotHash = sha256(JSON.stringify(arm.configSnapshot));
+  }
+  return arm;
+}
+
 function parseOrder(cfg: Json): OrderInfo {
   const o = cfg.order || {};
   const mode = String(o.mode ?? "sequential");
@@ -395,15 +721,37 @@ function preflightManifest(
     dry_run: dryRun,
     arm: "placebo",
     arm_type: "task_plus_placebo",
+    prompt_type: "task_plus_placebo",
+    config_arm_id: null,
+    config_snapshot: null,
+    config_snapshot_hash: null,
     bundle_id: null,
     bundle_version: null,
     bundle_hash: null,
+    prompt_pack_id: null,
+    prompt_pack_version: null,
+    prompt_pack_hash: null,
+    prompt_pack_status: null,
     fixture: null,
     fixture_rep: null,
     snapshot_sha: null,
     model_profile: cfg.opencode?.model_profile ?? null,
+    model_profile_source: cfg.opencode?.model_profile ? "opencode.model_profile" : "none",
+    model_profile_base: cfg.opencode?.model_profile ?? null,
     model: cfg.opencode?.model ?? null,
     agent: cfg.opencode?.agent ?? null,
+    effective_agent: cfg.opencode?.agent ?? null,
+    effective_model: cfg.opencode?.model ?? null,
+    effective_variant: cfg.opencode?.variant ?? null,
+    effective_model_spec: cfg.opencode?.model ?? null,
+    requested_params: {},
+    param_records: [],
+    thinking: {
+      requested: null,
+      applied: false,
+      status: "not_set",
+      note: typeof cfg.opencode?.thinking_note === "string" ? cfg.opencode.thinking_note : "thinking 仅记录，不传给 opencode",
+    },
     prompt_sha: null,
     prompt_chars: 0,
     prompt_tokens_est: 0,
@@ -482,28 +830,50 @@ async function main(): Promise<number> {
   if (args.arms) selectedArms = args.arms;
   if (args.repeats !== null) repeats = args.repeats;
 
+  // 配置臂选择：CLI --config-arms 优先于配置 config_arm_selection；显式选择时替换已选 arm 生成配置矩阵计划。
+  const configArmSelectionSource = args.configArms ?? cfg.config_arm_selection;
+  let configArmIds: string[] = [];
+  if (configArmSelectionSource !== null && configArmSelectionSource !== undefined) {
+    if (!Array.isArray(configArmSelectionSource)) throw new Error("config_arm_selection 必须为字符串数组");
+    configArmIds = configArmSelectionSource.map((v: unknown) => String(v));
+  }
+  if (configArmIds.length) {
+    const knownConfigArmIds = new Set(
+      (Array.isArray(cfg.config_arms) ? cfg.config_arms : [])
+        .map((ca: Json) => ca?.id)
+        .filter((v: unknown) => typeof v === "string"),
+    );
+    for (const id of configArmIds) {
+      if (!knownConfigArmIds.has(id)) {
+        throw new Error(`--config-arms/config_arm_selection 未匹配 config_arms 中的 id: ${id}`);
+      }
+    }
+    selectedArms = configArmIds;
+  }
+
   if (!selectedArms.length) throw new Error("没有选中任何 arm");
   if (!Number.isInteger(repeats) || repeats < 1) throw new Error(`repeats 必须为正整数: ${repeats}`);
 
-  const armConfigs: Record<string, Json> = {};
+  const resolvedArms = resolveAllArms(cfg, configDir);
+  const armConfigs: Record<string, ResolvedArm> = {};
   for (const armName of selectedArms) {
-    if (!cfg.arms?.[armName]) throw new Error(`配置中不存在 arm: ${armName}`);
-    armConfigs[armName] = cfg.arms[armName];
+    const resolved = resolvedArms[armName];
+    if (!resolved) throw new Error(`配置中不存在 arm: ${armName}`);
+    armConfigs[armName] = hydrateArm(resolved, registry, cfg, configDir);
   }
 
   // 解析所有 bundle 臂（placebo 目标长度依赖配置指定的 target_arm，通常是 concise）
   const bundlesByArm: Record<string, BundleInfo> = {};
   const bundleTextByArm: Record<string, string> = {};
-  for (const armName of cfg.arm_order || Object.keys(cfg.arms || {})) {
-    const armCfg = cfg.arms?.[armName];
-    if (armCfg?.type !== "task_plus_bundle") continue;
-    if (!armCfg.bundle_id) throw new Error(`arm ${armName} 缺少 bundle_id`);
-    const bundle = resolveBundle(registry, armCfg.bundle_id);
+  for (const [armName, resolved] of Object.entries(resolvedArms)) {
+    if (resolved.promptType !== "task_plus_bundle") continue;
+    if (!resolved.bundleId) throw new Error(`arm ${armName} 缺少 bundle_id`);
+    const bundle = resolveBundle(registry, resolved.bundleId);
     bundlesByArm[armName] = bundle;
     bundleTextByArm[armName] = formatBundleEntries(bundle, cfg);
   }
 
-  const needPlacebo = selectedArms.some((a) => armConfigs[a].type === "task_plus_placebo");
+  const needPlacebo = selectedArms.some((a) => armConfigs[a].promptType === "task_plus_placebo");
   let placebo: PlaceboInfo | null = null;
   if (needPlacebo) {
     const pcfg = cfg.placebo || {};
@@ -583,7 +953,7 @@ async function main(): Promise<number> {
   const results: Json[] = [];
 
   for (const item of plan) {
-    const armCfg = armConfigs[item.arm];
+    const resolvedArm = armConfigs[item.arm];
     const fixture = item.fixture;
     const fixtureDir = resolveFrom(fixturesDir, fixture.dir);
     const taskPath = join(fixtureDir, fixture.task);
@@ -599,18 +969,22 @@ async function main(): Promise<number> {
     let bundle: BundleInfo | null = null;
     let addedText = "";
     let armPlacebo: Json = null;
-    if (armCfg.type === "task_only") {
+    if (resolvedArm.promptType === "task_only") {
       addedText = "";
-    } else if (armCfg.type === "task_plus_bundle") {
+    } else if (resolvedArm.promptType === "task_plus_bundle") {
       bundle = bundlesByArm[item.arm];
       if (!bundle) throw new Error(`arm ${item.arm} 未解析到 bundle`);
       addedText = formatBundleEntries(bundle, cfg);
-    } else if (armCfg.type === "task_plus_placebo") {
+    } else if (resolvedArm.promptType === "task_plus_placebo") {
       if (!placebo) throw new Error("placebo arm 缺少 placebo 文本");
       addedText = placebo.text;
       armPlacebo = placeboEvidence(placebo);
     } else {
-      throw new Error(`未知 arm type: ${armCfg.type}`);
+      throw new Error(`未知 arm prompt_type: ${resolvedArm.promptType}`);
+    }
+    if (resolvedArm.promptPack) {
+      const entrySep = cfg.prompt_assembly?.entry_separator ?? "\n";
+      addedText = addedText ? `${addedText}${entrySep}${resolvedArm.promptPack.text}` : resolvedArm.promptPack.text;
     }
     const prompt = addedText ? `${taskText}${taskSep}${addedText}` : taskText;
     const promptSha = sha256(prompt);
@@ -633,16 +1007,33 @@ async function main(): Promise<number> {
       status: "error",
       dry_run: args.dryRun,
       arm: item.arm,
-      arm_type: armCfg.type,
+      arm_type: resolvedArm.armType,
+      prompt_type: resolvedArm.promptType,
+      config_arm_id: resolvedArm.configArmId,
+      config_snapshot: resolvedArm.configSnapshot,
+      config_snapshot_hash: resolvedArm.configSnapshotHash,
       bundle_id: bundle?.id ?? null,
       bundle_version: bundle?.version ?? null,
       bundle_hash: bundle?.hash ?? null,
+      prompt_pack_id: resolvedArm.promptPack?.id ?? resolvedArm.promptPackId,
+      prompt_pack_version: resolvedArm.promptPack?.version ?? null,
+      prompt_pack_hash: resolvedArm.promptPack?.hash ?? null,
+      prompt_pack_status: resolvedArm.promptPack?.status ?? null,
       fixture: fixture.id,
       fixture_rep: item.rep,
       snapshot_sha: null,
-      model_profile: cfg.opencode?.model_profile ?? null,
-      model: cfg.opencode?.model ?? null,
-      agent: cfg.opencode?.agent ?? null,
+      model_profile: resolvedArm.modelProfile,
+      model_profile_source: resolvedArm.modelProfileSource,
+      model_profile_base: resolvedArm.modelProfileBase,
+      model: resolvedArm.effectiveModel,
+      agent: resolvedArm.effectiveAgent,
+      effective_agent: resolvedArm.effectiveAgent,
+      effective_model: resolvedArm.effectiveModel,
+      effective_variant: resolvedArm.effectiveVariant,
+      effective_model_spec: resolvedArm.effectiveModelSpec,
+      requested_params: resolvedArm.paramsRequested,
+      param_records: resolvedArm.paramRecords,
+      thinking: resolvedArm.thinkingInfo,
       prompt_sha: promptSha,
       prompt_chars: prompt.length,
       prompt_tokens_est: estimateTokens(prompt, charsPerToken),
@@ -723,7 +1114,10 @@ async function main(): Promise<number> {
         writeFileSync(join(runDir, "manifest.json"), JSON.stringify(baseManifest, null, 2) + "\n");
         cleanupTmp();
         results.push(baseManifest);
-        console.log(`run=${runId} arm=${item.arm} fixture=${fixture.id} status=dry_run dir=${runDir}`);
+        const cfgSuffix = resolvedArm.configArmId ? ` config_arm=${resolvedArm.configArmId}` : "";
+        console.log(
+          `run=${runId} arm=${item.arm}${cfgSuffix} fixture=${fixture.id} status=dry_run model_spec=${resolvedArm.effectiveModelSpec} dir=${runDir}`,
+        );
         continue;
       }
 
@@ -742,10 +1136,11 @@ async function main(): Promise<number> {
       const opencodeArgs = [
         "run",
         ...(cfg.opencode?.run_flags || []),
+        ...resolvedArm.paramArgs,
         "--agent",
-        String(cfg.opencode?.agent ?? ""),
+        resolvedArm.effectiveAgent,
         "--model",
-        String(cfg.opencode?.model ?? ""),
+        resolvedArm.effectiveModelSpec,
         prompt,
       ];
       const started = Date.now();

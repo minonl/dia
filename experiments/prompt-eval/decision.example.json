@@ -18,9 +18,16 @@
   ],
   "choice": "keep-baseline",
   "evidence": {
-    "experiment_ids": ["pilot.example"],
-    "manifest_refs": ["experiments/prompt-eval/runs/<run_id>/manifest.json"],
-    "raw_logs": ["experiments/prompt-eval/runs/<run_id>/output.jsonl", "experiments/prompt-eval/runs/<run_id>/accept.log"],
+    "experiment_ids": [
+      "pilot.example"
+    ],
+    "manifest_refs": [
+      "experiments/prompt-eval/runs/<run_id>/manifest.json"
+    ],
+    "raw_logs": [
+      "experiments/prompt-eval/runs/<run_id>/output.jsonl",
+      "experiments/prompt-eval/runs/<run_id>/accept.log"
+    ],
     "metrics": {
       "primary_accept_pass_rate": null,
       "guardrails": {
@@ -34,5 +41,34 @@
   "dissent": "样例字段：记录反对意见/反例/未排除的混杂因素（长度、随机性、单模型单 harness 等）。",
   "rollback_trigger": "样例字段：若默认配置在主指标或护栏上出现预注册容许界之外的劣化，按预注册规则回退到上一版本默认 bundle 并保留证据。",
   "status": "draft",
-  "owner": "unassigned"
+  "owner": "unassigned",
+  "gate_reviews": {
+    "gate_a_design_self_validation": {
+      "before_critique": "样例：自问最可能被反驳点/缺哪个反例/失败原因 + 子 agent 批评",
+      "after_critique": "样例：独立复核设计可测、P2 处置",
+      "reviewer": "",
+      "score": null,
+      "p0_p1_fixed": [],
+      "p2_disposition": [],
+      "evidence_refs": []
+    },
+    "gate_b_test_coverage_review": {
+      "before_critique": "样例：测试计划批评（真实路径/失败/超时/降级/负向/区分度/全量命令）",
+      "after_critique": "样例：全量测试+覆盖证据+独立复核；未覆盖显式列出",
+      "reviewer": "",
+      "score": null,
+      "p0_p1_fixed": [],
+      "p2_disposition": [],
+      "evidence_refs": []
+    },
+    "gate_c_design_impl_review_score": {
+      "before_critique": "样例：预注册 rubric 自评+子 agent 独立评分",
+      "after_critique": "样例：设计 vs 实现偏差检查+5 行复盘+回写规则",
+      "reviewer": "",
+      "score": null,
+      "p0_p1_fixed": [],
+      "p2_disposition": [],
+      "evidence_refs": []
+    }
+  }
 }

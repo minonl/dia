@@ -48,3 +48,6 @@ bun test tests/prompt-eval.test.ts
 - 失败/超时/无法判定样本保留独立证据并标状态，不重试刷分、不覆盖已有 run。
 - `placebo.on_length_mismatch` 由配置决定：`fail` = 中止并写 preflight 失败 manifest；`regenerate` = 按目标长度重复/截断基础文本重生成。
 - 当前为最小骨架：尚未做预注册阈值、真实对照实验与人工盲评执行等内容。
+
+## 门禁与批评闭环
+见 `docs/design/iteration-pilot.md` §6：设计自验证（门 A）、开发后测试覆盖复查（门 B）、设计-实现 review 打分自评（门 C）；每道门前后都要有自我批评或子 agent 批评，P0/P1 必修、P2 显式处置，评分/证据落 manifest/decision。

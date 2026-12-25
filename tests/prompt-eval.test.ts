@@ -2099,6 +2099,59 @@ describe("prompt-eval pilot runner", () => {
     expect(packArm.variant).toBeNull();
     expect(packArm.thinking).toBeNull();
     expect(packArm.params).toEqual({});
+
+    // M3 pilot（Phase 5）配置臂：control / model / variant=max 单因素 + 异模型 judge；默认不变
+    expect(cfg.opencode.model).toBe("leyantech/deepseek-v4.1-flash");
+    expect(cfg.opencode.variant ?? null).toBeNull();
+    expect(cfg.opencode.thinking_support).toBe("unsupported/recorded");
+    expect(Object.prototype.hasOwnProperty.call(cfg, "prompt_packs")).toBe(false);
+    const m3Control = cfg.config_arms.find((ca: any) => ca.id === "m3-control-flash");
+    const m3Model = cfg.config_arms.find((ca: any) => ca.id === "m3-model-pro");
+    const m3Variant = cfg.config_arms.find((ca: any) => ca.id === "m3-variant-max");
+    expect(m3Control).toBeTruthy();
+    expect(m3Model).toBeTruthy();
+    expect(m3Variant).toBeTruthy();
+    for (const arm of [m3Control, m3Model, m3Variant]) {
+      expect(arm.status).toBe("draft");
+      expect(arm.base_arm).toBe("baseline");
+      expect(arm.agent).toBe("dabo-builder");
+      expect(arm.thinking).toBeNull();
+      expect(arm.params).toEqual({});
+      expect(arm.prompt_pack).toBeNull();
+      expect(String(arm.notes)).toContain("单因素");
+    }
+    expect(m3Control.model).toBe("leyantech/deepseek-v4.1-flash");
+    expect(m3Control.variant).toBeNull();
+    expect(m3Model.model).toBe("leyantech/deepseek-v4-pro");
+    expect(m3Model.variant).toBeNull();
+    expect(m3Variant.model).toBe("leyantech/deepseek-v4.1-flash");
+    expect(m3Variant.variant).toBe("max");
+    expect(String(m3Variant.notes)).toContain("不宣称 thinking-level");
+    expect(String(m3Variant.notes)).toContain("unsupported/recorded");
+    expect(String(m3Variant.notes)).toContain("不假装生效");
+    expect(String(m3Model.notes)).toContain("仅改 model");
+    expect(String(m3Variant.notes)).toContain("仅改 variant");
+    // 相对默认仅单因子改动：control 0、model 1（model）、variant 1（variant）
+    const m3Factors = (arm: any) => [
+      arm.agent !== cfg.opencode.agent,
+      arm.model !== cfg.opencode.model,
+      (arm.variant ?? null) !== (cfg.opencode.variant ?? null),
+      (arm.thinking ?? null) !== null,
+      JSON.stringify(arm.params) !== "{}",
+      (arm.prompt_pack ?? null) !== null,
+    ];
+    expect(m3Factors(m3Control).filter(Boolean).length).toBe(0);
+    expect(m3Factors(m3Model).filter(Boolean).length).toBe(1);
+    expect(m3Factors(m3Variant).filter(Boolean).length).toBe(1);
+    // 盲评：rubric 保持 phase4；judge 使用异于被测 deepseek 臂的已验证可用模型
+    expect(cfg.blind_pack.rubric_file).toBe("rubric-phase4.md");
+    expect(cfg.blind_pack.judge.model).toBe("leyantech/glm-5.4");
+    expect(cfg.blind_pack.judge.model).not.toBe(m3Control.model);
+    expect(cfg.blind_pack.judge.model).not.toBe(m3Model.model);
+    expect(cfg.blind_pack.judge.config_dir).toBeNull();
+    expect(String(cfg.blind_pack.judge.notes)).toContain("尚未实跑");
+    expect(String(cfg.blind_pack.judge.notes)).toContain("不伪造");
+    expect(cfg.config_arm_selection).toEqual([]);
   });
 
   test("config_arms dry-run 矩阵：model_profile 覆盖、variant 拼接、不支持 params 记录、prompt_pack 注入/hash、config 快照", () => {
@@ -2311,4 +2364,73 @@ describe("prompt-eval pilot runner", () => {
     expect(argv.join(" ")).not.toContain("top_p");
     expect(argv[argv.length - 1]).toBe(`${taskText}\n\n${pack.text}`);
   });
+
+  test("M3 pilot：--dry-run --config-arms m3-* --fixtures root-cause-readonly --repeats 2 生成 3 臂×2 重复=6 条矩阵且不调模型", () => {
+    const logFile = join(base, "stub-m3-pilot-dry.log");
+    const { path, runsDir } = makeConfig("m3-pilot-dry", (c) => {
+      c.repeats = 2;
+      c.order = { mode: "sequential", seed: null };
+      c.opencode.bin = join(fakeBin, "opencode");
+      c.opencode.env = { ...c.opencode.env, STUB_LOG: logFile };
+    });
+    const res = runPilot(path, [
+      "--dry-run",
+      "--config-arms",
+      "m3-control-flash,m3-model-pro,m3-variant-max",
+      "--fixtures",
+      "root-cause-readonly",
+      "--repeats",
+      "2",
+    ]);
+    expect(res.status).toBe(0);
+    expect(String(res.stdout)).toContain("summary runs=6");
+    expect(existsSync(logFile)).toBe(false); // dry-run 不调用模型
+    const runs = readRuns(runsDir);
+    expect(runs.length).toBe(6);
+    const ordered = runs.slice().sort((a, b) => a.manifest.plan_index - b.manifest.plan_index);
+    expect(ordered.map((r) => r.manifest.arm)).toEqual([
+      "m3-control-flash",
+      "m3-model-pro",
+      "m3-variant-max",
+      "m3-control-flash",
+      "m3-model-pro",
+      "m3-variant-max",
+    ]);
+    expect(ordered.map((r) => r.manifest.fixture_rep)).toEqual([1, 1, 1, 2, 2, 2]);
+    expect(new Set(ordered.map((r) => r.manifest.fixture))).toEqual(new Set(["root-cause-readonly"]));
+    const taskText = readFileSync(rootCauseTaskPath, "utf8");
+    for (const r of ordered) {
+      const m = r.manifest;
+      expect(m.status).toBe("dry_run");
+      expect(m.dry_run).toBe(true);
+      expect(m.gate_check.status).toBe("skipped_dry_run");
+      expect(m.plan_size).toBe(6);
+      expect(m.effective_agent).toBe("dabo-builder");
+      expect(m.model_profile).toMatch(/^config_arm:m3-/);
+      expect(m.model_profile_source).toBe("config_arm");
+      expect(m.model_profile_base).toBe("baseline-opencode");
+      expect(m.prompt_pack_id).toBeNull();
+      expect(m.prompt_pack_hash).toBeNull();
+      expect(m.requested_params).toEqual({});
+      expect(m.param_records).toEqual([]);
+      expect(m.thinking.requested).toBeNull();
+      expect(m.thinking.applied).toBe(false);
+      expect(m.thinking.status).toBe("not_set");
+      expect(m.config_snapshot).toBeTruthy();
+      expect(m.config_snapshot_hash).toBe(sha256(JSON.stringify(m.config_snapshot)));
+      expect(m.config_snapshot.resolved.effective_model_spec).toBe(m.effective_model_spec);
+      expect(readFileSync(join(r.dir, "prompt.txt"), "utf8")).toBe(taskText);
+    }
+    const rep1 = ordered.filter((r) => r.manifest.fixture_rep === 1).map((r) => r.manifest);
+    const byArm = Object.fromEntries(rep1.map((m) => [m.arm, m]));
+    expect(byArm["m3-control-flash"].effective_model).toBe("leyantech/deepseek-v4.1-flash");
+    expect(byArm["m3-control-flash"].effective_variant).toBeNull();
+    expect(byArm["m3-control-flash"].effective_model_spec).toBe("leyantech/deepseek-v4.1-flash");
+    expect(byArm["m3-model-pro"].effective_model).toBe("leyantech/deepseek-v4-pro");
+    expect(byArm["m3-model-pro"].effective_variant).toBeNull();
+    expect(byArm["m3-model-pro"].effective_model_spec).toBe("leyantech/deepseek-v4-pro");
+    expect(byArm["m3-variant-max"].effective_model).toBe("leyantech/deepseek-v4.1-flash");
+    expect(byArm["m3-variant-max"].effective_variant).toBe("max");
+    expect(byArm["m3-variant-max"].effective_model_spec).toBe("leyantech/deepseek-v4.1-flash#max");
+  }, 45000);
 });

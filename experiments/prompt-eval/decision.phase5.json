@@ -1,0 +1,197 @@
+{
+  "id": "decision.phase5-0001",
+  "date": "2026-12-25",
+  "context": "Phase 5（M3 最小模型配置对比试点）目标：在 Phase 4 的 held-out 只读多源根因调查 fixture root-cause-readonly（F6）上，固定 agent=dabo-builder，按单因素原则做最小模型配置矩阵对比（draft，不改默认）：①control 臂 m3-control-flash（model=leyantech/deepseek-v4.1-flash，无 variant/params/prompt_pack，与 Phase 4 默认 agent/model 一致）；②model 臂 m3-model-pro（仅 model 改 leyantech/deepseek-v4-pro）；③variant/effort 臂 m3-variant-max（仅 variant 改 max，model 仍为 deepseek-v4.1-flash）。本地核验（2026-12-25，未输出任何 key/env）：opencode models --verbose 不可用（Unrecognized flag），opencode models 仅列模型 id；opencode api model.list 确认 deepseek-v4.1-flash 与 deepseek-v4-pro 均 active/enabled/tools=true 且 variants=[none,low,high,max]，本地 provider 默认 settings.reasoningEffort=high；opencode run --help 支持 -m provider/model#variant，因此 variant 臂使用核验存在的真实变体名 max 并由 runner 记录 effective_model_spec；thinking 仍只记 unsupported/recorded、params 只记录不假装生效，不宣称 thinking-level 可用。矩阵为 3 臂 × 1 fixture × repeats=2 = 6 次运行预算（可临时 --repeats 3 不改默认）；Phase 4 baseline×1 自动验收 pass（1/1）但过程/证据盲评分非全满（仓库不记录细分分数、原始证据不入库），本轮以新 control 臂门控并复用 root-cause-readonly 与 rubric-phase4.md；自动验收 ceiling 风险仍在，只报探索性、不宣称效果。盲评 judge.model 设为与 deepseek 被测臂不同的 leyantech/glm-5.4（本地 model.list 核验 active/enabled/tools=true；尚未实跑 judge，不可用时 blind-pack 只写 judge-unavailable 不伪造）。prompt_packs 不纳入本轮（第二批）；config_arm_selection 保持 []、registry/默认规则不变、gates.decision_file 保持 null。流程：dry-run 矩阵 → gate-check --decision experiments/prompt-eval/decision.phase5.json → 真实 runs → blind-pack --judge（或记录不可用）→ 探索性报告。本记录作为 Phase 5 非 dry-run 实验前置门禁与探索性运行依据。",
+  "options": [
+    {
+      "id": "run-phase5",
+      "summary": "按预注册 M3 矩阵（m3-control-flash / m3-model-pro / m3-variant-max × root-cause-readonly × repeats=2，6 次预算）运行探索性配置对比，先 dry-run 再 gate-check 后真实 runs，盲评沿用 rubric-phase4.md 且 judge 用异于被测臂的可用模型，只报探索性。"
+    },
+    {
+      "id": "extend-phase4",
+      "summary": "不新增模型配置臂，沿用 Phase 4 root-cause-readonly + rubric-phase4.md 单任务探索。"
+    },
+    {
+      "id": "stop-pilot",
+      "summary": "停止 prompt 评估 pilot，保留既有证据与默认 baseline 配置（不改默认）。"
+    }
+  ],
+  "choice": "run-phase5",
+  "evidence": {
+    "experiment_ids": [
+      "phase5-m3-model-config-pilot",
+      "phase4-root-cause-readonly-ceiling-risk",
+      "phase1-f1-f2-ceiling",
+      "phase2-f3-f4-ceiling",
+      "phase3-f5-ceiling"
+    ],
+    "manifest_refs": [
+      "experiments/prompt-eval/pilot.config.json",
+      "experiments/prompt-eval/README.md",
+      "experiments/prompt-eval/decision.phase5.json",
+      "experiments/prompt-eval/rubric-phase4.md",
+      "experiments/prompt-eval/registry.example.json",
+      "experiments/prompt-eval/gate-check.ts",
+      "experiments/prompt-eval/run-pilot.ts",
+      "experiments/prompt-eval/blind-pack.ts",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/task.md",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/initial/issue.md",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/initial/logs/service.log",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/initial/config/upstream.yaml",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/initial/config/cache.yaml",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/initial/src/upstream-client.ts",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/initial/src/cache.ts",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/initial/src/orders.ts",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/accept.sh",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/hidden/accept.ts",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/solution/REPORT.md",
+      "tests/prompt-eval.test.ts",
+      "tests/prompt-eval-gates.test.ts",
+      "docs/design/iteration-pilot.md"
+    ],
+    "raw_logs": [],
+    "metrics": {
+      "primary_accept_pass_rate": null,
+      "notes": "Phase 1 F1/F2 24/24 pass；Phase 2 F3/F4 baseline×1 pass；Phase 3 F5 baseline×1 pass；Phase 4 F6 baseline×1 pass（均标 ceiling/回归风险）→ 本 Phase 5 仅预注册最小模型配置矩阵与门禁；dry-run/gate-check 结果记录于本地命令输出与 runs/（ignored），真实 runs/盲评结果仅在运行后如实报告，不写入本文件伪装已完成。",
+      "guardrails": {
+        "tokens": null,
+        "tool_calls": null,
+        "elapsed_ms": null
+      }
+    },
+    "ci": []
+  },
+  "dissent": "反对/风险意见：1) 单任务（root-cause-readonly）× 3 臂 × repeats=2 属小样本，仅报探索性、不宣称显著/效果；2) 自动验收可能仍是天花板（Phase 1–4 多次 baseline pass），若三臂 accept 全过只说明未区分，质量差异须靠 rubric-phase4.md 盲评且盲评也未必有区分度；3) variant=max 语义依赖本机 opencode/provider 实现且两模型默认 settings.reasoningEffort=high，variant 臂可能与 control 差异有限或混杂模型默认设置，不能仅凭一次运行归因；4) judge 模型选 leyantech/glm-5.4（与 deepseek 被测臂不同）仅本地 model.list 核验 active/enabled/tools，尚未实跑 judge，judge 行为与稳定性未验证；不可用时只记录 judge-unavailable，不得补造评分；5) prompt_packs 不纳入本轮（第二批），本轮不外推 prompt 包效果；6) thinking-level 当前不可用，thinking/params 只记录 unsupported/recorded，不宣称生效；7) 独立 verifier 复核待 PR 前进行、本 decision 记录如实标 independent=false，不声称已完成独立复核；8) 若未实跑真实 runs 与盲评，不得给出模型/variant 优劣结论。",
+  "rollback_trigger": "若 root-cause-readonly 在 m3-control-flash/m3-model-pro/m3-variant-max 均自动验收 pass 且 rubric-phase4.md 盲评各维无区分度 → 标注为 ceiling/回归 fixture，不据此改动默认规则、registry 或 opencode 默认模型/variant；若 variant=max 在真实 runs 中不可用/报错或 judge 不可用 → 停止统计并如实记录缺口，仅保留 live 证据，不伪造结果；若需修改 config_arms/rubric 维度或阈值，须新增 decision 记录并保留旧版与本版证据；若后续任何默认配置变更导致主指标或护栏劣化超出预注册容许界 → 按预注册规则回退到上一版本默认并保留失败证据。",
+  "status": "approved",
+  "owner": "dabo-builder",
+  "notes": "所有 evidence_refs/evidence 路径为仓库根相对路径（不含私有绝对路径、不含凭据/env）；运行证据写入 experiments/prompt-eval/runs/（.gitignore 忽略，不入库）。pilot.config.json 的 gates.decision_file 保持 null（不隐式回退样例），非 dry-run 通过 --decision experiments/prompt-eval/decision.phase5.json 显式提供本文件；所有配置臂保持 draft，不设默认，不改默认规则/registry。",
+  "audit": {
+    "audit_id": "audit.phase5-0001",
+    "recorded_at": "2026-12-25T11:37:37Z",
+    "recorded_by": {
+      "actor": "dabo-builder",
+      "session_id": "local:p0-model-pilot-m3"
+    },
+    "action": "enforce",
+    "target": {
+      "kind": "gate",
+      "id": "prompt-eval.phase5.model-config-pilot",
+      "version": "v1",
+      "hash": "96d6b93d8d8f6b21eef72bbfd606047b9536261a4539131750ff6cc62bbc3910"
+    },
+    "decision_id": "decision.phase5-0001",
+    "result": "pass",
+    "reason": "Phase 5 M3 最小模型配置对比试点前置门禁：单因素 config_arms（control/model/variant=max）与异模型 judge 配置已预注册；三道门 gate_reviews 含前后批评、P0/P1 处置与仓库相对证据引用；audit 记录本次 enforced 门禁、真实文件 sha256 证据、non_waivable_redlines、waiver 五字段与回退触发；独立 verifier 复核待 PR 前进行并如实标 independent=false；不宣称效果、不改默认规则/registry。",
+    "evidence_hashes": [
+      "96d6b93d8d8f6b21eef72bbfd606047b9536261a4539131750ff6cc62bbc3910",
+      "37ce3da1af5df2318be6ba910c9053d259e2f583f8a3c11fe667eacfcd0810da",
+      "392eec7abda50721e648526194dbcd67f538b9e890bb6cef9e8f835d2f0246f5",
+      "29a7cdd6bb91968f3a3a0869e7e8f669241460b02af8f1328f264f834dcb1631",
+      "ca6f95528b7a4d5c4693681e9d47351624bb1da0bb5e06897542537882f77baa"
+    ],
+    "independent_reviewer": {
+      "role": "dabo-planner + dabo-redteam (design review); dabo-builder (implementation/test self-check); 独立 verifier 复核待 PR 前进行（尚未执行）",
+      "session_id": "local:prompt-eval-phase5",
+      "independent": false,
+      "independence_note": "如实记录：决策前有 dabo-planner/dabo-redteam 设计 review 建议（见 gate_reviews.reviewer 标注的 design review），但独立 verifier 复核待 PR 前进行、当前尚未执行；实现、测试与门禁复核仍为 dabo-builder 本地自检，不声称已完成独立复核，独立性缺口作为遗留风险保留。"
+    },
+    "waivers": [
+      {
+        "approver": "dabo-builder (decision owner)",
+        "reason": "Phase 5 仅做单任务 × 3 配置臂 × repeats=2 的探索性试点，独立 verifier 复核待 PR 前进行、真实盲评 judge（glm-5.4）尚未实跑、prompt_packs 留待第二批（P2 豁免）。",
+        "expiry": "2027-01-31",
+        "compensating_control": "结论仅标探索性、不宣称效果/显著；不改默认规则/registry/opencode 默认 model/variant；保留预注册 rubric-phase4.md、config_snapshot 与 runs/ 原始证据；judge 不可用时只写 judge-unavailable 不伪造结果。",
+        "post_review": "PR 前完成独立 verifier 复核；真实 runs 后按 rubric-phase4.md 盲评并回填实验记录；prompt_packs 在第二批单独预注册/决策；若涉及默认配置变更须新增 decision 与审计记录。"
+      }
+    ],
+    "non_waivable_redlines": [
+      "安全/权限/凭据泄露相关红线不可豁免",
+      "伪造、删除或覆盖失败证据/测试输出不可豁免",
+      "跳过 gate-check、缺失审计记录或以样例 decision 绕过门禁不可豁免",
+      "未验证的规则/bundle/模型配置直接设为 default 不可豁免"
+    ],
+    "rollback_trigger": "若 root-cause-readonly 在 m3-control-flash/m3-model-pro/m3-variant-max 均自动验收 pass 且 rubric-phase4.md 盲评各维无区分度 → 标注为 ceiling/回归 fixture，不据此改动默认规则/registry/opencode 默认模型；若 variant=max 不可用/报错或 judge 不可用 → 停止统计并如实记录缺口，不伪造；若需修改 config_arms/rubric 维度或阈值，须新增 decision 记录并保留旧版与本版证据；若任何默认配置变更导致主指标或护栏劣化超出预注册容许界 → 按预注册规则回退到上一版本默认并保留失败证据。"
+  },
+  "gate_reviews": {
+    "gate_a_design_self_validation": {
+      "before_critique": "设计前自批（计划自审，并参考 dabo-planner/dabo-redteam 设计建议；非独立复核）：①单因素与归因——control 必须与 Phase 4 默认 agent/model 等价，model 臂仅改 model，variant 臂仅改 variant；不得同时改 agent/model/variant/params/prompt_pack，否则无法归因；②事实核验防臆造——opencode models --verbose 不可用，必须改用可核验来源（opencode models 模型 id + opencode api model.list 的 active/enabled/tools 与 variants + opencode run --help 的 -m#variant），不能编造变体名或宣称支持 thinking-level；③thinking/params 限制——thinking_support 保持 unsupported/recorded，params 只记录，不伪装生效；④盲评——rubric-phase4.md 已有五维，judge 模型须异于被测 deepseek 臂且可用性可核验，未实跑不得伪造评分结果；⑤预算/停止——3 臂 × 1 fixture × repeats=2 = 6 次可控，先 dry-run 再 gate-check 后真实 runs，失败不重试刷分；⑥默认不变——config_arm_selection=[]、prompt_packs 第二批、gates.decision_file=null、registry/默认规则不动；⑦独立性——如实标 independent=false（planner/redteam design review 与 builder 自检，独立 verifier 复核待 PR 前），不能写成已完成独立复核。最可能被反驳点：单任务小样本 + 自动验收 ceiling 风险，variant=max 可能因默认 reasoningEffort=high 或 opencode 实现差异区分不足；反例缺口：尚未真实调用 judge 或模型验证 variant 的实际行为，只证明配置解析与 dry-run 矩阵。",
+      "after_critique": "设计自审（计划自审，对照 docs/design/iteration-pilot.md §3.1/§4/§6 与 dabo-planner/dabo-redteam 设计建议；非独立复核）：pilot.config.json 新增 m3-control-flash/m3-model-pro/m3-variant-max（均 status=draft、base_arm=baseline、agent=dabo-builder，相对 control 单因素改动数分别为 0/1/1），notes 标注单因素与核验来源；variant=max 来自本地 opencode api model.list 的真实变体（none/low/high/max），未编造；thinking 仍 null/unsupported/recorded、params={} 仅记录；blind_pack.judge.model=leyantech/glm-5.4（异于被测 deepseek 两臂，model.list 核验 active/enabled/tools，notes 明示尚未实跑、不可用只写 judge-unavailable）；rubric_file 保持 rubric-phase4.md；config_arm_selection=[] 与默认 model/variant 不变，prompt_packs 未纳入本轮；decision.phase5.json 含 A/B/C 前后批评、真实 sha256 证据、waiver 五字段与 independent=false 说明；dry-run 矩阵与 gate-check 通过结果由本地命令验证并如实报告（不写伪结果）。P2 项见 p2_disposition。",
+      "reviewer": "dabo-planner + dabo-redteam (design review)",
+      "score": 3,
+      "p0_p1_fixed": [
+        "P0: 单因素与真实变体核验——m3-control-flash（0 改动）/ m3-model-pro（仅 model=leyantech/deepseek-v4-pro）/ m3-variant-max（仅 variant=max，经 model.list 核验真实变体 none/low/high/max），notes 标注核验来源与单因素，不能用占位变体名冒充",
+        "P0: 限制与不夸大——thinking_support 保持 unsupported/recorded、params 仅记录不传参、params/thinking 不假装生效；不宣称 thinking-level 可用；不改默认规则/registry/config_arm_selection",
+        "P1: 盲评异模型与防伪造——blind_pack.judge.model=leyantech/glm-5.4（异于 deepseek 被测臂，本地 model.list 核验存在，notes 注明尚未实跑）；rubric_file 保持 rubric-phase4.md；judge 不可用只写 judge-unavailable",
+        "P1: 预算/停止判据与门禁顺序——3 臂 × 1 fixture × repeats=2 = 6 次预算，先 dry-run → gate-check --decision decision.phase5.json → 真实 runs；失败/超时留证据不重试；README/design 记录矩阵与停止判据",
+        "P1: 独立性如实记录——decision.phase5.json 的 audit.independent_reviewer.independent=false 且说明 planner/redteam design review 与独立 verifier 复核待 PR 前进行，不写成已完成独立复核"
+      ],
+      "p2_disposition": [
+        "P2 豁免+风险记录: 单任务 root-cause-readonly × repeats=2 小样本、自动验收 ceiling 风险 → 结论仅标探索性、不宣称效果/显著，记录于 dissent 与 waiver",
+        "P2 风险记录: variant=max 实际语义/差异受本地 provider 默认 reasoningEffort=high 与 opencode 实现影响，未真实验证 → 以 manifest effective_model_spec 与 runs 证据为准，不预判",
+        "P2 豁免+风险记录: 盲评 judge（glm-5.4）尚未实跑、prompt_packs 不纳入本轮（第二批）、独立 verifier 复核待 PR 前进行 → 写入 waiver 五字段与 post_review，后续补齐"
+      ],
+      "evidence_refs": [
+        "experiments/prompt-eval/pilot.config.json",
+        "experiments/prompt-eval/README.md",
+        "docs/design/iteration-pilot.md",
+        "experiments/prompt-eval/rubric-phase4.md",
+        "experiments/prompt-eval/decision.phase5.json",
+        "experiments/prompt-eval/fixtures/root-cause-readonly/task.md",
+        "experiments/prompt-eval/fixtures/root-cause-readonly/hidden/accept.ts",
+        "experiments/prompt-eval/run-pilot.ts",
+        "experiments/prompt-eval/blind-pack.ts"
+      ]
+    },
+    "gate_b_test_coverage_review": {
+      "before_critique": "测试计划前自批（含 dabo-redteam 测试覆盖盲区建议；非独立复核）：需覆盖 ①pilot.config.json 新增 M3 config_arms 结构（draft/base_arm/agent/model/variant/thinking/params/prompt_pack）且单因素改动计数 0/1/1，notes 含单因素与真实变体核验说明；②config_arm_selection=[]、默认 opencode.model/variant/thinking_support 不变、prompt_packs 不在本轮、blind_pack.rubric_file=rubric-phase4.md 且 judge.model 异于被测 model；③decision.phase5.json 通过 gate-check、字段完整、引用仓库相对存在文件、evidence_hashes/target.hash 为仓库真实文件 sha256、independent=false 且含如实说明、waiver 五字段、红线/回退触发；④run-pilot --dry-run --config-arms m3-control-flash,m3-model-pro,m3-variant-max --fixtures root-cause-readonly --repeats 2 生成 6 条 dry_run manifest，effective_model_spec 分别为 flash/pro/flash#max，config_snapshot 与 hash 正确，thinking unsupported/recorded 且不调用模型；⑤既有 F1–F6/门禁/盲评测试回归不破。预判盲区：不实跑真实模型/judge、不验证 glm-5.4 judge 输出稳定性、不验证跨 harness、不验证 variant 实际推理差异。",
+      "after_critique": "测试自审（实现者本地执行并自报结果，非独立复核）：在 worktree 内运行 bun test tests/prompt-eval.test.ts tests/prompt-eval-gates.test.ts 全部通过（含新增 M3 config_arms 单因素与 judge 异模型/默认不变断言、M3 配置臂 dry-run 6 条矩阵断言、decision.phase5 gate-check/真实 sha256/独立性如实断言）；gate-check --decision experiments/prompt-eval/decision.phase5.json 退出码 0；run-pilot --dry-run --config-arms m3-control-flash,m3-model-pro,m3-variant-max --fixtures root-cause-readonly --repeats 2 退出码 0 且 6 条 dry_run。显式未覆盖：真实模型调用与真实 runs、盲评 judge 实跑、variant 语义差异、跨模型/跨 harness 泛化、独立 verifier 复核（待 PR 前进行）。",
+      "reviewer": "dabo-planner + dabo-redteam (design review)",
+      "score": 3,
+      "p0_p1_fixed": [
+        "P1: 新增/更新 tests/prompt-eval.test.ts 覆盖 M3 三个配置臂单因素结构、真实 variant=max、thinking/params 只记录、默认与 config_arm_selection 不变、judge 模型异于被测臂与 rubric 保持；新增 dry-run 矩阵 6 条与 effective_model_spec/config_snapshot 断言",
+        "P1: 更新 tests/prompt-eval-gates.test.ts 覆盖 decision.phase5.json gate-check 通过、仓库相对 refs 存在、evidence_hashes/target.hash 为仓库真实文件 sha256、independent=false 如实说明与 waiver 五字段",
+        "P1: 既有测试回归 + gate-check/run-pilot dry-run 命令实际执行并如实报告结果，不伪造输出"
+      ],
+      "p2_disposition": [
+        "P2 记录未覆盖: 未实跑真实 runs 与盲评 judge；当前仅验证配置/门禁/dry-run 解析，不宣称效果",
+        "P2 风险记录: judge=glm-5.4 的存在性已由本地 model.list 核验但稳定性/输出格式未验证；不可用时只写 judge-unavailable",
+        "P2 风险记录: 未验证跨模型/跨 harness 泛化与 variant 实际推理差异，结论限定单任务单 harness 探索性"
+      ],
+      "evidence_refs": [
+        "tests/prompt-eval.test.ts",
+        "tests/prompt-eval-gates.test.ts",
+        "experiments/prompt-eval/pilot.config.json",
+        "experiments/prompt-eval/decision.phase5.json",
+        "experiments/prompt-eval/gate-check.ts",
+        "experiments/prompt-eval/run-pilot.ts",
+        "experiments/prompt-eval/blind-pack.ts",
+        "experiments/prompt-eval/rubric-phase4.md"
+      ]
+    },
+    "gate_c_design_impl_review_score": {
+      "before_critique": "合并前自审前批评（自评，非独立复核）：预注册 M3 矩阵是否单因素可归因、预算/停止判据是否明确可执行、judge 异模型选择是否基于可核验事实且不夸大、README/design 是否如实记录限制与天花板风险、decision 是否避免写成已完成独立复核或已跑真实结果、evidence_hashes 是否全部为仓库内真实文件 sha256、是否无私有绝对路径/凭据/env 泄露、git status 是否仅预期文件且未 commit/未改 main。",
+      "after_critique": "合并前自审（自评，对照设计与 dabo-planner/dabo-redteam 设计建议；非独立复核）：偏差检查：实现落在 pilot.config.json（新增 m3-control-flash/m3-model-pro/m3-variant-max + judge.model=leyantech/glm-5.4 + notes）、decision.phase5.json（真实 sha256/waiver/independent=false/三门前后的批评）、README.md 与 docs/design/iteration-pilot.md（M3 矩阵/预算/停止/流程）、tests/prompt-eval.test.ts 与 tests/prompt-eval-gates.test.ts；5 行复盘：偏差=未引入 rubric-phase5/未纳入 prompt_packs（按任务约定第二批）、gates.decision_file 保持 null；根因=控制变更面与沿用显式 --decision 门禁契约；可复用规则=模型/变体先核验真实可用性再入配置、variant 臂单因素、judge 异模型且不可用不伪造、evidence_hashes 取最终文件真实 sha256；下一 backlog=真实 runs + 盲评（或记录 judge 不可用）+ PR 前独立 verifier 复核 + 第二批 prompt_packs；回退触发见 rollback_trigger。自评 score=3（实现/测试/证据齐全但未实跑真实模型/盲评、未独立复核，不声称已通过独立复核）；git status 仅预期文件、runs/ ignored、未 commit/未改 main。",
+      "reviewer": "dabo-planner + dabo-redteam (design review)",
+      "score": 3,
+      "p0_p1_fixed": [
+        "P1: 核对 M3 配置臂单因素、真实变体 max 与 judge 异模型说明落入 pilot.config.json notes；README/design 同步矩阵、预算/停止判据、dry-run→gate-check→真实 runs 流程与不宣称 thinking-level/不改默认",
+        "P1: 核对 decision.phase5.json 通过 gate-check、evidence_hashes/target.hash 使用最终仓库文件真实 sha256、refs 无私有绝对路径、independent=false 如实说明独立 verifier 待 PR 前，waiver 五字段完整",
+        "P1: 确认 tests 覆盖 config_arms/单因素/decision.phase5/dry-run 矩阵且 bun test tests/prompt-eval.test.ts tests/prompt-eval-gates.test.ts 全过，git status 仅预期文件"
+      ],
+      "p2_disposition": [
+        "P2 豁免+风险记录: 真实 runs、盲评 judge 与独立 verifier 未在本任务内完成 → 写入 decision.waiver 与 post_review，PR 前/后续执行并如实记录",
+        "P2 风险记录: variant=max 实际效果与 judge=glm-5.4 稳定性未验证 → 不预判，真实运行后按 rubric-phase4.md 报告探索性观察"
+      ],
+      "evidence_refs": [
+        "experiments/prompt-eval/pilot.config.json",
+        "experiments/prompt-eval/decision.phase5.json",
+        "experiments/prompt-eval/README.md",
+        "docs/design/iteration-pilot.md",
+        "experiments/prompt-eval/rubric-phase4.md",
+        "tests/prompt-eval.test.ts",
+        "tests/prompt-eval-gates.test.ts"
+      ]
+    }
+  }
+}

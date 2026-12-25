@@ -124,7 +124,7 @@
       "thinking": null,
       "params": {},
       "prompt_pack": null,
-      "notes": "draft 单因素配置臂：相对 base_arm=baseline 仅改 variant（拼接到 -m provider/model#variant）；thinking/params/prompt_pack 均不设，可与 cfg-baseline-recorded 对照归因；仅用于验证配置快照与矩阵计划，不宣称效果。"
+      "notes": "draft 单因素配置臂（骨架占位）：相对 base_arm=baseline 仅改 variant（占位名 draft-variant，非核验的真实变体名，仅用于验证配置快照与矩阵计划；真实变体对照见 m3-variant-max）；thinking/params/prompt_pack 均不设，可与 cfg-baseline-recorded 对照归因；不宣称效果。"
     },
     {
       "id": "cfg-prompt-pack-draft",
@@ -138,10 +138,49 @@
       "params": {},
       "prompt_pack": "pack-draft-v0",
       "notes": "draft 单因素配置臂：相对 base_arm=baseline 仅改 prompt_pack（注入 pack-draft-v0 附加文本并记录 id/version/hash）；variant/thinking/params 均不设，可与 cfg-baseline-recorded 对照归因；prompt_pack 未验证不得设为默认。"
+    },
+    {
+      "id": "m3-control-flash",
+      "status": "draft",
+      "type": "model_profile",
+      "base_arm": "baseline",
+      "agent": "dabo-builder",
+      "model": "leyantech/deepseek-v4.1-flash",
+      "variant": null,
+      "thinking": null,
+      "params": {},
+      "prompt_pack": null,
+      "notes": "M3 pilot（Phase 5，draft）单因素对照臂/control：与 Phase 4 默认 agent=dabo-builder、model=leyantech/deepseek-v4.1-flash 相同，无 variant、无 params、无 prompt_pack、不设 thinking；相对 base_arm=baseline 仅 0 个因子改动（等价对照）；不宣称效果。"
+    },
+    {
+      "id": "m3-model-pro",
+      "status": "draft",
+      "type": "model_profile",
+      "base_arm": "baseline",
+      "agent": "dabo-builder",
+      "model": "leyantech/deepseek-v4-pro",
+      "variant": null,
+      "thinking": null,
+      "params": {},
+      "prompt_pack": null,
+      "notes": "M3 pilot（Phase 5，draft）单因素 model 臂：相对 m3-control-flash/base 仅改 model 为 leyantech/deepseek-v4-pro（2026-12-25 本地 `opencode models` 与 `opencode api model.list` 核验存在、active/enabled/tools=true）；agent/variant/thinking/params/prompt_pack 均与 control 相同；仅用于配置矩阵对比，不宣称效果。"
+    },
+    {
+      "id": "m3-variant-max",
+      "status": "draft",
+      "type": "model_profile",
+      "base_arm": "baseline",
+      "agent": "dabo-builder",
+      "model": "leyantech/deepseek-v4.1-flash",
+      "variant": "max",
+      "thinking": null,
+      "params": {},
+      "prompt_pack": null,
+      "notes": "M3 pilot（Phase 5，draft）单因素 variant/effort 臂：相对 m3-control-flash/base 仅改 variant 为 max（2026-12-25 本地 `opencode api model.list` 核验 deepseek-v4.1-flash 真实变体为 none/low/high/max；`opencode run --help` 支持 -m provider/model#variant；本地 provider 默认 settings.reasoningEffort=high），经 -m provider/model#max 传入；thinking 仍仅记录 unsupported/recorded、params 仅记录不假装生效，prompt_pack 不设；不宣称 thinking-level 可用或效果。"
     }
   ],
   "config_arm_selection": [],
-  "config_arms_notes": "draft：config_arms 为配置矩阵候选臂（type=model_profile / 可带 base_arm 继承 prompt 组装）；默认 config_arm_selection=[] 不改变原有 arms 矩阵。示例臂遵循 single-factor 原则：cfg-baseline-recorded 仅等价对照、cfg-variant-draft 仅改 variant、cfg-prompt-pack-draft 仅改 prompt_pack；若新增组合臂（同时改多个因子）须在 notes 明确标注为组合臂、仅报组合效果。CLI --config-arms 或配置 config_arm_selection 显式选择后，按所选配置臂 × fixture × repeats 生成矩阵（dry-run 只出计划不调模型）。未列入 opencode.param_flags 的 params 与 thinking 只记录为 unsupported/recorded，不传给 opencode、不假装生效；未验证不得设为 default。",
+  "config_arms_notes": "draft：config_arms 为配置矩阵候选臂（type=model_profile / 可带 base_arm 继承 prompt 组装）；默认 config_arm_selection=[] 不改变原有 arms 矩阵。示例/骨架臂遵循 single-factor 原则：cfg-baseline-recorded 仅等价对照、cfg-variant-draft 仅改占位 variant、cfg-prompt-pack-draft 仅改 prompt_pack；M3 pilot（Phase 5）新增 m3-control-flash（control，0 因子改动）、m3-model-pro（仅改 model 为 leyantech/deepseek-v4-pro）、m3-variant-max（仅改 variant 为真实变体 max，模型仍为 deepseek-v4.1-flash）；若新增组合臂（同时改多个因子）须在 notes 明确标注为组合臂、仅报组合效果。核验记录（2026-12-25）：`opencode models --verbose` 不可用（Unrecognized flag），`opencode models` 仅列模型 id；通过 `opencode api model.list` 核验 deepseek-v4.1-flash 与 deepseek-v4-pro 均 active/enabled/tools=true 且 variants=[none,low,high,max]；未输出任何 key/env。prompt_packs 不纳入本轮 M3 pilot（留待第二批）。blind_pack.judge.model 设为与 deepseek 被测臂不同的 leyantech/glm-5.4（本地 model.list 核验 active/enabled/tools=true，尚未实跑 judge，失败时 blind-pack 只写 judge-unavailable 不伪造）。CLI --config-arms 或配置 config_arm_selection 显式选择后，按所选配置臂 × fixture × repeats 生成矩阵（dry-run 只出计划不调模型）。未列入 opencode.param_flags 的 params 与 thinking 只记录为 unsupported/recorded，不传给 opencode、不假装生效；未验证不得设为 default。",
   "repeats": 2,
   "order": {
     "mode": "seeded_shuffle",
@@ -281,7 +320,7 @@
     "index_file": "index.json",
     "judge": {
       "agent": "dabo-builder",
-      "model": null,
+      "model": "leyantech/glm-5.4",
       "config_dir": null,
       "score_range": [
         0,
@@ -296,7 +335,7 @@
       ],
       "reply_summary_max_chars": 240,
       "tmp_prefix": "pe-judge-",
-      "notes": "judge 独立会话（独立 OPENCODE_DB/数据/状态/缓存目录、clean cwd）按 rubric 打分；model=null 时沿用 opencode.model；run_flags/timeout/agent 未设时沿用 opencode 配置。config_dir=null 时继承用户默认 opencode 配置（不隔离配置目录，避免 Agent not found）；显式设路径时经 OPENCODE_CONFIG_DIR 指定。 Phase4 维度对齐 rubric-phase4.md 五维。"
+      "notes": "judge 独立会话（独立 OPENCODE_DB/数据/状态/缓存目录、clean cwd）按 rubric 打分；run_flags/timeout/agent 未设时沿用 opencode 配置。model 设为与 M3 deepseek 被测臂不同的 leyantech/glm-5.4（2026-12-25 本地 `opencode api model.list` 核验 active/enabled/tools=true；尚未实跑 judge；若不可用 blind-pack 只写 judge-unavailable，不伪造结果）；如需退回默认可在测试/临时配置覆盖为 null。config_dir=null 时继承用户默认 opencode 配置（不隔离配置目录，避免 Agent not found）；显式设路径时经 OPENCODE_CONFIG_DIR 指定。 Phase4 维度对齐 rubric-phase4.md 五维。"
     }
   },
   "evidence": {

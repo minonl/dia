@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -257,6 +258,78 @@ describe("prompt-eval gate-check", () => {
     }
     // 预注册 rubric-phase4 存在且在引用中
     expect(refs).toContain("experiments/prompt-eval/rubric-phase4.md");
+  });
+
+  test("仓库 decision.phase5.json 通过 gate-check、真实文件 sha256、独立性如实且引用仓库相对文件", () => {
+    const repoRoot = join(import.meta.dir, "..");
+    const decisionPath = join(repoRoot, "experiments", "prompt-eval", "decision.phase5.json");
+    const r = run(decisionPath);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("gate-check OK");
+    const raw = readFileSync(decisionPath, "utf8");
+    expect(raw).not.toContain("/Users/");
+    expect(raw).not.toContain("dabo-verifier");
+    expect(raw).not.toContain("已独立复核通过");
+    const doc = JSON.parse(raw);
+    expect(validateDecision(doc)).toEqual([]);
+    expect(doc.id).toBe("decision.phase5-0001");
+    expect(doc.audit.decision_id).toBe(doc.id);
+    expect(doc.choice).toBe("run-phase5");
+    expect(doc.options.map((o: any) => o.id)).toContain("run-phase5");
+    expect(String(doc.context).length).toBeGreaterThan(0);
+    expect(String(doc.dissent)).toMatch(/小样本|单样本/);
+    expect(String(doc.dissent)).toContain("天花板");
+    expect(String(doc.rollback_trigger).length).toBeGreaterThan(0);
+    expect(doc.audit.recorded_by.actor).toBeTruthy();
+    expect(doc.audit.independent_reviewer.independent).toBe(false);
+    expect(String(doc.audit.independent_reviewer.independence_note)).toContain("如实记录");
+    expect(String(doc.audit.independent_reviewer.independence_note)).toContain("待 PR 前进行");
+    expect(String(doc.audit.independent_reviewer.independence_note)).toContain("尚未执行");
+    expect(Array.isArray(doc.audit.waivers)).toBe(true);
+    expect(doc.audit.waivers.length).toBeGreaterThan(0);
+    for (const w of doc.audit.waivers) {
+      for (const k of ["approver", "reason", "expiry", "compensating_control", "post_review"]) {
+        expect(String(w[k]).length).toBeGreaterThan(0);
+      }
+      expect(w.redline).not.toBe(true);
+    }
+    expect(doc.audit.non_waivable_redlines.length).toBeGreaterThan(0);
+    expect(String(doc.audit.rollback_trigger).length).toBeGreaterThan(0);
+    const refs: string[] = [...doc.evidence.manifest_refs];
+    for (const g of Object.values(doc.gate_reviews) as any[]) {
+      expect(String(g.reviewer)).toMatch(/dabo-planner \+ dabo-redteam/);
+      for (const ref of g.evidence_refs) refs.push(ref);
+    }
+    expect(refs.length).toBeGreaterThan(0);
+    for (const ref of refs) {
+      expect(ref.startsWith("/")).toBe(false);
+      expect(existsSync(join(repoRoot, ref))).toBe(true);
+    }
+    for (const required of [
+      "experiments/prompt-eval/rubric-phase4.md",
+      "experiments/prompt-eval/pilot.config.json",
+      "experiments/prompt-eval/decision.phase5.json",
+      "experiments/prompt-eval/README.md",
+      "docs/design/iteration-pilot.md",
+      "tests/prompt-eval.test.ts",
+      "tests/prompt-eval-gates.test.ts",
+    ]) {
+      expect(refs).toContain(required);
+    }
+    // audit.evidence_hashes 与 target.hash 必须是仓库内引用文件的真实 sha256（不是占位）
+    const fileHashes = new Set<string>();
+    for (const ref of new Set(refs)) {
+      const abs = join(repoRoot, ref);
+      if (statSync(abs).isFile()) {
+        fileHashes.add(createHash("sha256").update(readFileSync(abs)).digest("hex"));
+      }
+    }
+    expect(doc.audit.evidence_hashes.length).toBeGreaterThan(0);
+    for (const h of doc.audit.evidence_hashes) {
+      expect(h).toMatch(/^[0-9a-f]{64}$/);
+      expect(fileHashes.has(h)).toBe(true);
+    }
+    expect(fileHashes.has(doc.audit.target.hash)).toBe(true);
   });
 
   test("decision.example.json 通过 gate-check 且 audit 样例字段齐全", () => {

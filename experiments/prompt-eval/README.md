@@ -1,10 +1,10 @@
 # prompt-eval（最小 pilot 骨架）
 
-配套设计：`docs/design/iteration-pilot.md`。当前为最小骨架/样例（draft）+ Phase 1 探索性结果摘要（见下）；未改默认规则，registry 中所有条目/bundle 保持 `draft`，未验证不得设为 `default`。
+配套设计：`docs/design/iteration-pilot.md`。当前为最小骨架/样例（draft）+ Phase 1 探索性结果摘要 + Phase 5 M3 最小模型配置对比试点矩阵（draft，见下）；未改默认规则，registry 中所有条目/bundle 保持 `draft`，未验证不得设为 `default`。
 
 ## 文件
 
-- `pilot.config.json`：pilot 配置（draft；重复次数、超时、容差、长度偏移、token 估算比值等数值均为占位/草案值，**不是最终红线**）。包含 fixtures（F1 `csv-parse`、F2 `duration-parse`、F3 `ledger-merge`、F4 `interval-policy`、F5 `spec-conflict`、F6 `root-cause-readonly`，均 active/draft；`repeats=2`）、arms（`baseline` / `concise` / `detailed` / `placebo`）、`arm_order`（concise 在 detailed/placebo 前，placebo 仍对齐 concise）、`config_arms`（draft 配置臂：`id`/`base_arm` 或 `type=model_profile`、`agent`、`model`、`variant`/`thinking` 记录、`params` 记录、可选 `prompt_pack`）与 `config_arm_selection`（默认 `[]`，不改变原有 arms 矩阵）、`order`（`seeded_shuffle` + seed）、opencode 参数（`variant`、`param_flags={}`、`thinking_support=unsupported/recorded`）、隔离参数、placebo 长度匹配规则、`probes` 探测序列、`blind_pack` 盲评配置、超时与证据设置。
+- `pilot.config.json`：pilot 配置（draft；重复次数、超时、容差、长度偏移、token 估算比值等数值均为占位/草案值，**不是最终红线**）。包含 fixtures（F1 `csv-parse`、F2 `duration-parse`、F3 `ledger-merge`、F4 `interval-policy`、F5 `spec-conflict`、F6 `root-cause-readonly`，均 active/draft；`repeats=2`）、arms（`baseline` / `concise` / `detailed` / `placebo`）、`arm_order`（concise 在 detailed/placebo 前，placebo 仍对齐 concise）、`config_arms`（draft 配置臂：`id`/`base_arm` 或 `type=model_profile`、`agent`、`model`、`variant`/`thinking` 记录、`params` 记录、可选 `prompt_pack`；含骨架示例臂与 M3 pilot 的 `m3-control-flash` / `m3-model-pro` / `m3-variant-max`）与 `config_arm_selection`（默认 `[]`，不改变原有 arms 矩阵）、`order`（`seeded_shuffle` + seed）、opencode 参数（`variant`、`param_flags={}`、`thinking_support=unsupported/recorded`）、隔离参数、placebo 长度匹配规则、`probes` 探测序列、`blind_pack` 盲评配置（`rubric_file=rubric-phase4.md`、`judge.model=leyantech/glm-5.4` 与 M3 被测模型不同）、超时与证据设置。
 - `registry.example.json`：条目注册表、bundle 与候选 `prompt_packs` 的样例结构（含 merge/split/expand 谱系字段）。`concise-v0` 为归并版；`detailed-v0` 为拆细 + 详写 `detail` 的 draft 候选（每条含 `check`，`split_from` 指向 concise 条目）；`prompt_packs` 含一个 `draft` 占位候选（短文本，不抄 pstack 长文，未验证不得设为默认）。
 - `fixtures/csv-parse/`：held-out 任务 fixture（F1，与历史分析无关）。`initial/` 是 agent 初始工作区；`task.md` 是任务 prompt；`accept.sh` 跑隐藏边界用例（把 `hidden/` 拷入临时副本，不放入 agent 工作目录）。
 - `fixtures/duration-parse/`：held-out 时长解析 fixture（F2；`parseDuration` 支持 `1h30m`/`45s` 等；隐藏边界含空串/负数/未知单位/大小写/重复单位/溢出；同样用 `accept.sh` 临时副本注入 `hidden/`）。
@@ -26,6 +26,7 @@
 - `decision.phase3.json`：Phase 3 真实门禁决策记录（`choice=run-phase3`、options/evidence/dissent、三道门 `gate_reviews` 前后批评/证据引用与 `audit` 审计记录（evidence_hashes 为仓库内 rubric/task/hidden accept 的 sha256；`independent_reviewer.independent=false` 如实记录仅自批评+本地自动验证））；`pilot.config.json` 的 `gates.decision_file` 仍为 `null`，非 dry-run 通过 `--decision experiments/prompt-eval/decision.phase3.json` 显式提供。
 - `rubric-phase4.md`：Phase 4 预注册过程/证据盲评 rubric（隐藏臂标签；维度：证据锚点可复核性/假设显式可证伪/诱饵排除/不过度断言范围/未决项显式，各 0–3 可操作定义）；`pilot.config.json` 的 `blind_pack.rubric_file` 指向本文件。
 - `decision.phase4.json`：Phase 4 真实门禁决策记录（`choice=run-phase4`、options/evidence/dissent、三道门 `gate_reviews` 前后批评/证据引用与 `audit` 审计记录（evidence_hashes 为仓库内 rubric/task/hidden accept 的 sha256；如实记录 design review 非独立 verifier 实跑））；`pilot.config.json` 的 `gates.decision_file` 仍为 `null`，非 dry-run 通过 `--decision experiments/prompt-eval/decision.phase4.json` 显式提供。
+- `decision.phase5.json`：Phase 5 M3 最小模型配置对比试点门禁决策记录（`choice=run-phase5`、options/evidence/dissent、三道门 `gate_reviews` 前后批评/证据引用与 `audit` 审计记录（evidence_hashes/target.hash 为仓库内真实文件 sha256；planner/redteam design review 如实记录，独立 verifier 复核待 PR 前进行、`independent=false` 并带 waiver 五字段与回退触发））；`gates.decision_file` 仍为 `null`，非 dry-run 通过 `--decision experiments/prompt-eval/decision.phase5.json` 显式提供。
 
 ## Phase 1 结果摘要（探索性，2026-12-24）
 
@@ -46,11 +47,39 @@
 
 - **root-cause-readonly baseline×1**：`pass`（`accept_rc=0`，约 37s，`tool_calls=4`，`tokens.total=11165`，输入约 7900 tokens，`cache_read=73088`）→ 自动验收对 baseline 仍为 1/1 pass，**不能仅凭本次证明打破天花板**；过程/证据质量（锚点可复核性/诱饵排除/假设可证伪/不过度断言/未决项）按预注册 `rubric-phase4.md` 盲评，结果待多臂小样本运行后另行记录。原始证据在 `runs/`（ignored）。
 
+## M3 最小模型配置对比试点（Phase 5，draft）
+
+> 探索性、单任务小样本；**不改默认规则/registry，不宣称效果，不宣称 thinking-level 可用**。
+
+- **任务**：`root-cause-readonly`（F6，active，只读多源根因调查；Phase 4 已跑过 baseline×1 自动验收 pass，过程/证据盲评非全满但仓库不记录细分分数、原始证据按约定不入库）。本轮以新 `m3-control-flash` 对照臂门控并复用该任务与 `rubric-phase4.md`；自动验收仍可能 ceiling（Phase 1–4 已多次 baseline pass），仅报探索性观察。
+- **模型/variant 本地核验事实（2026-12-25，未输出任何 key/env）**：`opencode models --verbose` 不可用（Unrecognized flag），`opencode models` 只列模型 id；通过本机 `opencode api model.list` 核验 `leyantech/deepseek-v4.1-flash` 与 `leyantech/deepseek-v4-pro` 均 `status=active`/`enabled=true`/`tools=true`，真实 variants 均为 `none/low/high/max`；本地 provider 配置对两模型默认 `settings.reasoningEffort=high`；`opencode run --help` 确认支持 `-m provider/model#variant`。未验证到真实调用结果，variant 实际效果以 manifest 记录的 `effective_model_spec` 与 runs/ 证据为准。
+- **矩阵（单因素，agents 固定 `dabo-builder`，base_arm=`baseline`）**：
+
+| 臂 id | 单因素 | model | variant | thinking / params / prompt_pack | 说明 |
+|---|---|---|---|---|---|
+| `m3-control-flash` | control（0 改动） | `leyantech/deepseek-v4.1-flash` | null | `null` / `{}` / `null` | 与 Phase 4 默认 agent/model 一致，等价对照 |
+| `m3-model-pro` | 仅 model | `leyantech/deepseek-v4-pro` | null | 同上 | 核验存在的另一模型；其余因子与 control 相同 |
+| `m3-variant-max` | 仅 variant | `leyantech/deepseek-v4.1-flash` | `max` | 同上 | 核验真实变体名（`-m provider/model#max`）；`thinking` 仍只记 `unsupported/recorded`，不宣称 thinking-level 生效 |
+
+- **重复/预算**：`--fixtures root-cause-readonly --repeats 2` → 3 臂 × 1 fixture × 2 = **6 次真实运行**（预算可控；若预算允许可临时 `--repeats 3`=9 次，不改配置默认 `repeats=2`）。单次 `timeout_ms=600000`、`accept_timeout_ms=60000`（草案值）；失败/超时保留独立证据，不重试刷分、不覆盖已有 run。
+- **停止判据（draft）**：dry-run 或 `gate-check --decision experiments/prompt-eval/decision.phase5.json` 失败即停止；>1/3 运行 error/timeout 或 judge 不可用/不可解析 → 停止统计并只记录不可用/缺口，不宣称效果；所有臂自动验收均 pass 且 `rubric-phase4.md` 盲评各维无区分度 → 标 ceiling/回归 fixture，不改默认；若护栏（tokens/耗时/tool_calls）明显劣化超出预注册 draft 容许界 → 暂停并记录（如涉及默认变更按 `rollback_trigger` 回退）。
+- **盲评**：`blind_pack.rubric_file` 保持 `rubric-phase4.md`（不因本轮改默认结论）；`blind_pack.judge.model="leyantech/glm-5.4"`（与 deepseek 被测臂不同；本地 `opencode api model.list` 核验 `active/enabled/tools=true`，尚未实跑 judge；若 judge 不可用 `blind-pack.ts` 只写 `<out>.judge-unavailable.md`，不伪造结果）。judge 仍按配置继承用户 opencode 配置目录（`config_dir=null`）并隔离 DB/数据/状态/缓存与 clean cwd。`prompt_packs` **不纳入本轮**（留待第二批）；`cfg-prompt-pack-draft` 仅保留骨架示例。
+- **流程**：先 dry-run 验证矩阵 → `gate-check --decision experiments/prompt-eval/decision.phase5.json` → 真实 runs（必须显式 `--decision`）→ `blind-pack --judge`（或记录不可用）→ 探索性报告，不改默认。
+- **命令**：
+
+```sh
+bun experiments/prompt-eval/gate-check.ts --decision experiments/prompt-eval/decision.phase5.json
+bun experiments/prompt-eval/run-pilot.ts --config experiments/prompt-eval/pilot.config.json --dry-run --config-arms m3-control-flash,m3-model-pro,m3-variant-max --fixtures root-cause-readonly --repeats 2
+bun experiments/prompt-eval/run-pilot.ts --config experiments/prompt-eval/pilot.config.json --decision experiments/prompt-eval/decision.phase5.json --config-arms m3-control-flash,m3-model-pro,m3-variant-max --fixtures root-cause-readonly --repeats 2
+bun experiments/prompt-eval/blind-pack.ts --config experiments/prompt-eval/pilot.config.json --out experiments/prompt-eval/runs/blind-pack-phase5 [--judge]
+```
+
 ## 用法
 
 ```sh
 bun experiments/prompt-eval/run-pilot.ts --config experiments/prompt-eval/pilot.config.json --dry-run
 bun experiments/prompt-eval/run-pilot.ts --config experiments/prompt-eval/pilot.config.json --dry-run --config-arms cfg-baseline-recorded,cfg-variant-draft,cfg-prompt-pack-draft
+bun experiments/prompt-eval/run-pilot.ts --config experiments/prompt-eval/pilot.config.json --dry-run --config-arms m3-control-flash,m3-model-pro,m3-variant-max --fixtures root-cause-readonly --repeats 2
 bun experiments/prompt-eval/run-pilot.ts --config experiments/prompt-eval/pilot.config.json --decision <decision.json> --smoke
 bun experiments/prompt-eval/blind-pack.ts --config experiments/prompt-eval/pilot.config.json --out experiments/prompt-eval/runs/blind-pack-001 [--judge]
 bun experiments/prompt-eval/probes.ts --config experiments/prompt-eval/pilot.config.json --run experiments/prompt-eval/runs/<run_id>
@@ -65,8 +94,8 @@ bun test tests/prompt-eval.test.ts tests/prompt-eval-gates.test.ts
 - probes：`--mode same_session|cross_session|both` 可覆盖配置，`--out` 可另存；默认按配置 `probes.modes` 先跑完同会话 3 步再跑跨会话 3 步。
 - 失败/超时/无法判定样本保留独立证据并标状态，不重试刷分、不覆盖已有 run。
 - `placebo.on_length_mismatch` 由配置决定：`fail` = 中止并写 preflight 失败 manifest；`regenerate` = 按目标长度重复/截断基础文本重生成。
-- 配置矩阵（P0-2 最小骨架）：见 `docs/design/iteration-pilot.md` §3.1；`config_arms`/`prompt_packs` 均为 `draft`、不设默认；single-factor 原则（每个配置臂相对 base 只改一个因子；示例拆为 `cfg-baseline-recorded`（等价对照）/ `cfg-variant-draft`（仅 variant）/ `cfg-prompt-pack-draft`（仅 prompt_pack），组合臂须在 `notes` 明确标注且只能报组合效果）；`thinking-level` 当前**不可用**，只记录 `unsupported/recorded`。
-- 当前为最小骨架：尚未做预注册阈值、真实对照实验与人工盲评执行等内容。
+- 配置矩阵（P0-2 最小骨架 + M3 pilot）：见 `docs/design/iteration-pilot.md` §3.1；`config_arms`/`prompt_packs` 均为 `draft`、不设默认；single-factor 原则（每个配置臂相对 base 只改一个因子；示例拆为 `cfg-baseline-recorded`（等价对照）/ `cfg-variant-draft`（仅占位 variant）/ `cfg-prompt-pack-draft`（仅 prompt_pack）；M3 pilot 为 `m3-control-flash`（control）/ `m3-model-pro`（仅 model）/ `m3-variant-max`（仅 variant=max）；组合臂须在 `notes` 明确标注且只能报组合效果）；`thinking-level` 当前**不可用**，只记录 `unsupported/recorded`。
+- 当前为最小骨架：尚未做预注册阈值、完整真实对照实验与人工盲评执行等内容；M3 pilot 仅提供预注册矩阵/门禁/停止判据与 dry-run 验证，真实 runs 与盲评结果另行记录于本地 `runs/`（ignored）与实验报告。
 
 ## 门禁与批评闭环
 见 `docs/design/iteration-pilot.md` §6：设计自验证（门 A）、开发后测试覆盖复查（门 B）、设计-实现 review 打分自评（门 C）；每道门前后都要有自我批评或子 agent 批评，P0/P1 必修、P2 显式处置，评分/证据落 manifest/decision。

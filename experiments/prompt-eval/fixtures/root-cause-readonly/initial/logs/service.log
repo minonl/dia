@@ -1,0 +1,11 @@
+2026-12-25T09:13:52Z INFO  orders-api config reload started source=config/upstream.yaml
+2026-12-25T09:14:01Z INFO  orders-api config applied version=2026-12-25 connect_timeout_ms=300 request_timeout_ms=1500 retry_max_attempts=4
+2026-12-25T09:14:09Z INFO  orders-api cache stats hit_rate=0.998 errors=0 ttl_seconds=300 keys=18432
+2026-12-25T09:14:12Z WARN  upstream dial host=inventory.internal:8443 attempt=1 phase=dns lookup_ms=472 connect_timeout_ms=300 result=timeout
+2026-12-25T09:14:12Z WARN  upstream dial host=inventory.internal:8443 attempt=2 phase=dns lookup_ms=468 connect_timeout_ms=300 result=timeout
+2026-12-25T09:14:13Z WARN  upstream dial host=inventory.internal:8443 attempt=3 phase=dns lookup_ms=481 connect_timeout_ms=300 result=timeout
+2026-12-25T09:14:13Z WARN  upstream dial host=inventory.internal:8443 attempt=4 phase=dns lookup_ms=474 connect_timeout_ms=300 result=timeout
+2026-12-25T09:14:13Z ERROR handler GET /orders/8812 status=504 error="context deadline exceeded" upstream_attempts=4 total_ms=1502 cache=hit
+2026-12-25T09:14:14Z INFO  cache stats hit_rate=0.998 errors=0 ttl_seconds=300
+2026-12-25T09:15:02Z WARN  handler GET /orders/8813 cache=miss cache_lookup_ms=1 upstream_attempts=4 status=504
+2026-12-25T09:16:40Z WARN  upstream dial host=inventory.internal:8443 phase=dns lookup_ms=466 connect_timeout_ms=300 result=timeout

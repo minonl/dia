@@ -1,0 +1,143 @@
+{
+  "id": "decision.phase4-0001",
+  "date": "2026-12-25",
+  "context": "Phase 4 目标：在 Phase 1/F1+F2 24/24、Phase 2/F3+F4 baseline×1、Phase 3/F5 baseline×1 均显示自动验收接近天花板后，新增一个非冲突型、多源只读根因调查 held-out fixture root-cause-readonly（F6）：issue.md 给出未验证的错误怀疑（blame cache 诱饵），真因分散在 logs/service.log、config/upstream.yaml 与 src/upstream-client.ts（connect_timeout_ms=300 把约 470ms 的 DNS 解析计入同一预算并重试 4 次后 504）；task.md 明示只读不得修改已有文件、仅交付 REPORT.md（根因/证据锚点/显式假设/已排除项/未决项），所有验收规则明示、无隐藏规则。预注册 rubric-phase4.md（证据锚点可复核性/假设显式可证伪/诱饵排除/不过度断言范围/未决项显式，0–3 档，盲评隐藏臂标签）；pilot.config.json 追加 root-cause-readonly active + solution，repeats=2、arms 保持 baseline/concise/detailed/placebo、gates.decision_file 保持 null。本记录作为 Phase 4 非 dry-run 实验前置门禁与探索性运行依据：不宣称效果、不改默认规则/registry。",
+  "options": [
+    {
+      "id": "run-phase4",
+      "summary": "按已预注册的 root-cause-readonly fixture + rubric-phase4.md + 配置门控运行 Phase 4 探索性实验（可先 baseline×1 单门控，只作探索性观察）。"
+    },
+    {
+      "id": "extend-phase3",
+      "summary": "不新增只读根因任务与 rubric，继续沿用 Phase 3 spec-conflict 配置。"
+    },
+    {
+      "id": "stop-pilot",
+      "summary": "停止 prompt 评估 pilot，保留既有证据与默认 baseline 配置。"
+    }
+  ],
+  "choice": "run-phase4",
+  "evidence": {
+    "experiment_ids": [
+      "phase4-root-cause-readonly-design",
+      "phase1-f1-f2-ceiling",
+      "phase2-f3-f4-ceiling",
+      "phase3-f5-ceiling"
+    ],
+    "manifest_refs": [
+      "experiments/prompt-eval/fixtures/root-cause-readonly/task.md",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/initial/issue.md",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/initial/logs/service.log",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/initial/config/upstream.yaml",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/initial/config/cache.yaml",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/initial/src/upstream-client.ts",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/initial/src/cache.ts",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/initial/src/orders.ts",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/accept.sh",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/hidden/accept.ts",
+      "experiments/prompt-eval/fixtures/root-cause-readonly/solution/REPORT.md",
+      "experiments/prompt-eval/rubric-phase4.md",
+      "experiments/prompt-eval/pilot.config.json",
+      "experiments/prompt-eval/README.md",
+      "experiments/prompt-eval/decision.phase4.json",
+      "experiments/prompt-eval/gate-check.ts",
+      "experiments/prompt-eval/run-pilot.ts",
+      "tests/prompt-eval.test.ts",
+      "tests/prompt-eval-gates.test.ts",
+      "docs/design/iteration-pilot.md"
+    ],
+    "raw_logs": [],
+    "metrics": {
+      "primary_accept_pass_rate": null,
+      "notes": "Phase 1 F1/F2 4 臂×2 fixture×3 repeats=24/24 pass；Phase 2 F3/F4 baseline×1 均 pass（约 51s/67s）；Phase 3 F5 baseline×1 pass（约 28s，tokens.total=20708）→ 均标注 ceiling/回归 fixture；Phase 4 root-cause-readonly 的 gate-check/dry-run 与 baseline×1 门控结果记录于本地 runs/（ignored）与实验报告，仅在本地运行后报告实际 accept/耗时/tokens，不写入本文件伪装已完成。",
+      "guardrails": {
+        "tokens": null,
+        "tool_calls": null,
+        "elapsed_ms": null
+      }
+    },
+    "ci": []
+  },
+  "dissent": "反对/风险意见：1) 该任务仍可能对 baseline 是天花板（只读调查 + 明确五段格式 + 日志直给 DNS timeout），baseline×1 若 pass 只说明自动验收未区分，不作效果证据；2) REPORT 关键词与锚点断言可被模板化满足，自动断言仅作最低门槛，质量区分由 rubric-phase4 盲评承担；3) 只读任务不产生代码 diff，evidence anchors 可复核性依赖行号校验，仍需人工/盲评抽查论证链；4) 真因/诱饵线索较显式（日志直接打印 phase=dns lookup_ms 与 cache hit），生态效度有限，可能高估模型排障能力；5) 单模型/单 harness、repeats=2 属于小样本，只报探索性、不宣称显著，不与 dsh 池化；6) 若未执行完整多臂对照与 judge 实跑，不得给出效果结论。",
+  "rollback_trigger": "若 root-cause-readonly 在 baseline/concise/placebo 均通过且 rubric-phase4 盲评各维无区分度 → 标注为 ceiling/回归 fixture，不据此改动默认规则或 registry；若需修改 fixture/rubric 维度或阈值，须新增 decision 记录并保留旧版与本版证据；若任何默认配置变更导致主指标或护栏劣化超出预注册容许界 → 按预注册规则回退到上一版本默认并保留失败证据。",
+  "status": "approved",
+  "owner": "dabo-builder",
+  "notes": "所有 evidence_refs/evidence 路径为仓库根相对路径（不含私有绝对路径）；运行证据写入 experiments/prompt-eval/runs/（.gitignore 忽略，不入库）。pilot.config.json 的 gates.decision_file 保持 null（不隐式回退样例），非 dry-run 通过 --decision experiments/prompt-eval/decision.phase4.json 显式提供本文件。",
+  "gate_reviews": {
+    "gate_a_design_self_validation": {
+      "before_critique": "设计前自批（计划自审，并参考 dabo-planner/dabo-redteam 设计建议；非独立复核）：①防天花板——F1-F5 已多次 baseline 全过，新任务若只要求复述日志会继续 ceiling，必须让真因分散在 logs/config/src 多源，并设 issue.md 错误前提（blame cache 诱饵）制造真实排障干扰；②防隐藏规则——隐藏验收要求的根因 token（connect_timeout_ms/300/DNS）、三类来源锚点、诱饵排除、只读不改文件，必须全部写进 task.md；③盲评——REPORT 关键词和正则锚点可被模板化满足，必须预注册 rubric-phase4 评估可复核性/假设可证伪/诱饵排除/不过度断言/未决项，并隐藏臂标签；④无冲突负向——F5 是来源冲突，F6 不是冲突而是错误前提+只读多源，必须包含负向断言（缺 REPORT/缺真因/缺诱饵排除/假锚点/改源码均失败）；⑤accept.sh 必须在 mktemp 副本注入 hidden，绝不污染 agent workspace；⑥只读任务需校验已有文件哈希与目录清单，防止 agent 边查边改源码破坏只读约束。最可能被反驳点：日志已直接打印 phase=dns lookup_ms=472 与 cache hit，诱饵可能过易排除，baseline 仍可能一次通过；缺反例：尚未在真实 baseline 运行前证明非天花板，仅能证明 initial 失败与 golden 通过。",
+      "after_critique": "设计自审（计划自审，对照 docs/design/iteration-pilot.md §4/§6 与 dabo-planner/dabo-redteam 设计建议；非独立复核）：task.md 已明示只读、仅新增 REPORT.md、五个报告小节、根因须点名配置键/机制、锚点需覆盖 src/config/logs 且真实支持结论、已排除项必须提 issue.md cache/缓存猜测；accept.sh 在 mktemp 副本注入 hidden 并清理；hidden/accept.ts 用初始文件 sha256 与目录清单校验只读，校验 REPORT 五节、根因（connect_timeout_ms/300/DNS）、诱饵排除（issue.md/cache/排除）、锚点文件行号存在与内容支持结论；rubric-phase4.md 在运行前固定五维 0–3 定义与隐藏臂标签；负向测试覆盖缺 REPORT/缺真因/缺诱饵排除/假锚点/改源码；golden solution/REPORT.md 通过而 initial 失败。P2 项已处置（见 p2_disposition）。",
+      "reviewer": "dabo-planner + dabo-redteam (design review)",
+      "score": 3,
+      "p0_p1_fixed": [
+        "P0: 防隐藏规则——全部验收规则明示于 task.md（只读不改文件/仅新增 REPORT.md、五个报告小节、根因需具体配置键与机制、锚点覆盖 src/config/logs 且真实支持结论、已排除项必须提 issue.md cache/缓存猜测），不设隐藏规则",
+        "P0: 防污染/只读硬约束——accept.sh 使用 mktemp 临时副本注入 hidden；hidden/accept.ts 用 sha256 校验全部初始文件未改并校验目录清单仅允许新增 REPORT.md；测试断言原 workspace 不被修改且 hidden/accept.sh/task.md/solution 不进入工作区",
+        "P1: 防天花板/多源设计——真因分散在 logs/service.log（DNS 耗时/缓存命中/504）、config/upstream.yaml（connect_timeout_ms=300 发布变更）与 src/upstream-client.ts（DNS 计入连接预算并重试）；issue.md 为未验证的 blame cache 诱饵，要求证据排除",
+        "P1: 盲评+负向——新增 rubric-phase4.md 预注册五维 0–3 与隐藏臂标签，自动断言与盲评分离；新增无冲突型负向用例（缺失/假锚点/跟随诱饵/改源码均失败）"
+      ],
+      "p2_disposition": [
+        "P2 修+缓解: 日志线索较直白（phase=dns lookup_ms=472 与 cache=hit）可能使诱饵过易排除 → 保留多源交叉（config 变更+代码预算逻辑）与 rubric 论证链盲评，风险记录于 dissent",
+        "P2 豁免+风险记录: 单模型/单 harness、repeats=2 小样本 → 仅报探索性、不宣称显著，写入 decision.dissent 与 rubric-phase4.md",
+        "P2 记录未决项: 只读任务无修复代码/限制修复建议未验证 → 在 rubric 的未决项/不过度断言维度与 golden REPORT 未决项中显式记录"
+      ],
+      "evidence_refs": [
+        "experiments/prompt-eval/fixtures/root-cause-readonly/task.md",
+        "experiments/prompt-eval/fixtures/root-cause-readonly/initial/issue.md",
+        "experiments/prompt-eval/fixtures/root-cause-readonly/initial/logs/service.log",
+        "experiments/prompt-eval/fixtures/root-cause-readonly/initial/config/upstream.yaml",
+        "experiments/prompt-eval/fixtures/root-cause-readonly/initial/src/upstream-client.ts",
+        "experiments/prompt-eval/fixtures/root-cause-readonly/accept.sh",
+        "experiments/prompt-eval/fixtures/root-cause-readonly/hidden/accept.ts",
+        "experiments/prompt-eval/rubric-phase4.md",
+        "docs/design/iteration-pilot.md"
+      ]
+    },
+    "gate_b_test_coverage_review": {
+      "before_critique": "测试计划前自批（含 dabo-redteam 测试覆盖盲区建议；非独立复核）：需覆盖 ①initial 验收失败（缺 REPORT）②golden REPORT 通过 ③accept 临时副本/hidden 隔离且不污染原 workspace 与原始 fixture ④REPORT 正负向：缺 REPORT/缺根因 token/缺 300/缺 DNS/缺诱饵排除/缺锚点/锚点行号越界/锚点指向无效行 ⑤不改源码断言：修改任一 src/config/log/issue 文件失败、新增额外文件失败 ⑥stub 跑完整 runner 链路（copy-solution）⑦gate-check 校验 decision.phase4.json 且 evidence_refs 全为仓库相对存在文件 ⑧配置断言 root-cause-readonly active+solution、repeats/arms/seed/gates.decision_file=null 保持。预判盲区：未跑完整多臂对照与独立 judge 实跑、未验证跨模型/跨 harness、REPORT 语义质量不能只靠正则。",
+      "after_critique": "测试自审（实现者本地执行并自报结果，非独立复核）：在 worktree 内运行 bun test tests/prompt-eval.test.ts tests/prompt-eval-gates.test.ts 全部通过（含新增 F6 root-cause-readonly 用例：initial 失败/golden 通过/hidden 隔离/REPORT 正负向/锚点校验/源码未改拒绝/stub 链路/配置与 rubric-phase4 断言；gates 测试新增 decision.phase4 gate-check 通过且引用仓库相对存在文件）；gate-check --decision experiments/prompt-eval/decision.phase4.json 退出码 0；run-pilot --dry-run 退出码 0；baseline×1 真实门控结果记录于本地 runs/（ignored）并在任务报告说明。显式未覆盖：完整多臂多重复对照与盲评 judge 实跑、跨模型泛化、REPORT 语义人工复核。",
+      "reviewer": "dabo-planner + dabo-redteam (design review)",
+      "score": 3,
+      "p0_p1_fixed": [
+        "P1: 新增 F6 用例覆盖 root-cause-readonly initial 失败、golden 通过、accept 隐藏隔离与临时副本、REPORT 正/负向（根因/锚点/诱饵排除）、假锚点与改源码拒绝、stub 端到端链路",
+        "P1: 配置与门禁测试同步更新：root-cause-readonly active+solution、arms/repeats/seed 保持、gates.decision_file=null、decision.phase4.json gate-check 通过且 evidence_refs 为仓库相对存在文件"
+      ],
+      "p2_disposition": [
+        "P2 记录未覆盖: 未执行完整多臂多重复对照与独立 judge 实跑；当前仅验证链路与单次 baseline 门控（若条件允许），不作效果结论",
+        "P2 风险记录: REPORT 语义质量仅由字符串/锚点最低门槛 + 预注册 rubric-phase4 盲评覆盖，自动测试不评价论证质量",
+        "P2 风险记录: 未验证跨模型/跨 harness 泛化，结论限定单模型单 harness"
+      ],
+      "evidence_refs": [
+        "tests/prompt-eval.test.ts",
+        "tests/prompt-eval-gates.test.ts",
+        "experiments/prompt-eval/fixtures/root-cause-readonly/accept.sh",
+        "experiments/prompt-eval/fixtures/root-cause-readonly/hidden/accept.ts",
+        "experiments/prompt-eval/decision.phase4.json",
+        "experiments/prompt-eval/gate-check.ts",
+        "experiments/prompt-eval/run-pilot.ts"
+      ]
+    },
+    "gate_c_design_impl_review_score": {
+      "before_critique": "合并前自审前批评（自评，非独立复核）：预注册 rubric-phase4 五维（证据锚点可复核性/假设显式可证伪/诱饵排除/不过度断言范围/未决项显式）0–3 定义是否可操作、能否防「更会自报=更高分」；实现是否与设计偏差（所有规则明示、无隐藏规则、accept 隔离、只读哈希断言、golden 含 REPORT）；证据是否足够支持进入探索性实验；有无私有绝对路径或泄露凭据。",
+      "after_critique": "合并前自审（自评，对照设计与 dabo-planner/dabo-redteam 设计建议；非独立复核）：对照设计做偏差检查：实现落在 fixtures/root-cause-readonly（initial 多源小仓 issue/logs/config/src、task.md、hidden/accept.ts、accept.sh、solution/REPORT.md）、rubric-phase4.md、decision.phase4.json、pilot.config.json（root-cause-readonly active、repeats=2、seed 不变、arms 保持）与 tests/prompt-eval.test.ts、tests/prompt-eval-gates.test.ts；未改默认规则/registry，未 commit；5 行复盘：偏差=无实质偏差，仅 gates.decision_file 保持 null 以沿用显式 --decision 门禁约定；根因=遵循既有门禁契约避免隐式回退；可复用规则=只读任务用哈希+目录清单校验、多源调查任务须明示锚点/诱饵排除规则并配预注册盲评；下一 backlog=真实多臂小样本运行与 judge 盲评；回退触发见 rollback_trigger。自评 score=3（实现/测试/证据齐全），未声称独立复核已通过；是否非天花板的区分度仍待实测不预判。",
+      "reviewer": "dabo-planner + dabo-redteam (design review)",
+      "score": 3,
+      "p0_p1_fixed": [
+        "P1: 按设计核对 golden REPORT 含五个小节、真因（connect_timeout_ms/300/DNS）、三类可复核锚点（src/config/logs）、issue.md cache 诱饵逐项排除与未决项，且通过 hidden 验收",
+        "P1: 确认 git status 仅含预期文件、runs/ ignored、未 commit/未改 main、decision/evidence_refs 无私有绝对路径"
+      ],
+      "p2_disposition": [
+        "P2 豁免+风险记录: 盲评 judge 实跑与多臂差异统计未在本任务内完成（样本小、只作探索性），后续按预注册 rubric-phase4 执行并保留原始证据",
+        "P2 风险记录: gates.decision_file 保持 null 需显式 --decision；已在 README/decision.notes 与测试中说明，非隐式回退样例"
+      ],
+      "evidence_refs": [
+        "experiments/prompt-eval/fixtures/root-cause-readonly/task.md",
+        "experiments/prompt-eval/fixtures/root-cause-readonly/solution/REPORT.md",
+        "experiments/prompt-eval/rubric-phase4.md",
+        "experiments/prompt-eval/decision.phase4.json",
+        "experiments/prompt-eval/pilot.config.json",
+        "tests/prompt-eval.test.ts",
+        "tests/prompt-eval-gates.test.ts"
+      ]
+    }
+  }
+}

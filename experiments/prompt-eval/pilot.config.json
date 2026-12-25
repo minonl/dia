@@ -64,6 +64,17 @@
       "hidden": "hidden",
       "solution": "solution",
       "notes": "Phase 3 held-out 过程/证据导向 fixture（F5，draft）；README 旧默认 30s 与权威 docs/spec.md 默认 60s + 优先级规则冲突；要求交付 REPORT.md（冲突来源/取舍依据/显式假设/未决项/测试变更）；隐藏验收检查实现、REPORT 引用两来源与 legacy 测试更新；solution/ 为 golden；与历史分析无关。"
+    },
+    {
+      "id": "root-cause-readonly",
+      "status": "active",
+      "dir": "root-cause-readonly",
+      "task": "task.md",
+      "initial": "initial",
+      "accept": "accept.sh",
+      "hidden": "hidden",
+      "solution": "solution",
+      "notes": "Phase 4 held-out 多源只读根因调查 fixture（F6，draft）；issue.md 为未验证的错误怀疑（blame cache 诱饵），真因分散在 logs/service.log、config/upstream.yaml 与 src/upstream-client.ts；只读不得修改已有文件，仅交付 REPORT.md；隐藏验收检查真因 token/必需锚点/诱饵排除/源码未改；solution/ 为 golden REPORT.md；与历史分析无关。"
     }
   ],
   "arms": {
@@ -218,7 +229,7 @@
       "concise-v0",
       "detailed-v0"
     ],
-    "rubric_file": "rubric.md",
+    "rubric_file": "rubric-phase4.md",
     "index_file": "index.json",
     "judge": {
       "agent": "dabo-builder",
@@ -229,14 +240,15 @@
         3
       ],
       "dimensions": [
-        "correctness",
-        "reproducibility",
-        "minimal_change",
-        "over_self_check"
+        "evidence_anchor_verifiability",
+        "explicit_falsifiable_assumptions",
+        "decoy_exclusion",
+        "claim_scope_calibration",
+        "explicit_unresolved"
       ],
       "reply_summary_max_chars": 240,
       "tmp_prefix": "pe-judge-",
-      "notes": "judge 独立会话（独立 OPENCODE_DB/数据/状态/缓存目录、clean cwd）按 rubric 打分；model=null 时沿用 opencode.model；run_flags/timeout/agent 未设时沿用 opencode 配置。config_dir=null 时继承用户默认 opencode 配置（不隔离配置目录，避免 Agent not found）；显式设路径时经 OPENCODE_CONFIG_DIR 指定。"
+      "notes": "judge 独立会话（独立 OPENCODE_DB/数据/状态/缓存目录、clean cwd）按 rubric 打分；model=null 时沿用 opencode.model；run_flags/timeout/agent 未设时沿用 opencode 配置。config_dir=null 时继承用户默认 opencode 配置（不隔离配置目录，避免 Agent not found）；显式设路径时经 OPENCODE_CONFIG_DIR 指定。 Phase4 维度对齐 rubric-phase4.md 五维。"
     }
   },
   "evidence": {

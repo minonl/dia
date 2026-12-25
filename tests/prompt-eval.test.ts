@@ -48,6 +48,12 @@ const intervalInitialDir = join(intervalFixtureDir, "initial");
 const intervalAcceptPath = join(intervalFixtureDir, "accept.sh");
 const intervalHiddenPath = join(intervalFixtureDir, "hidden", "accept.ts");
 const intervalSolutionDir = join(intervalFixtureDir, "solution");
+const specConflictFixtureDir = join(fixturesDir, "spec-conflict");
+const specConflictTaskPath = join(specConflictFixtureDir, "task.md");
+const specConflictInitialDir = join(specConflictFixtureDir, "initial");
+const specConflictAcceptPath = join(specConflictFixtureDir, "accept.sh");
+const specConflictHiddenPath = join(specConflictFixtureDir, "hidden", "accept.ts");
+const specConflictSolutionDir = join(specConflictFixtureDir, "solution");
 
 const durationImplSource = `
 export function parseDuration(input: string): number {
@@ -611,7 +617,10 @@ describe("prompt-eval pilot runner", () => {
     expect(cfg.fixtures.find((f: any) => f.id === "ledger-merge")?.solution).toBe("solution");
     expect(cfg.fixtures.find((f: any) => f.id === "interval-policy")?.status).toBe("active");
     expect(cfg.fixtures.find((f: any) => f.id === "interval-policy")?.solution).toBe("solution");
-    expect(Number.isInteger(cfg.repeats)).toBe(true);
+    expect(cfg.fixtures.find((f: any) => f.id === "spec-conflict")?.status).toBe("active");
+    expect(cfg.fixtures.find((f: any) => f.id === "spec-conflict")?.solution).toBe("solution");
+    expect(cfg.repeats).toBe(2);
+    expect(Number.isInteger(cfg.order.seed)).toBe(true);
     expect(cfg.order.mode).toBe("seeded_shuffle");
     expect(Number.isInteger(cfg.order.seed)).toBe(true);
     expect(cfg.placebo.target_arm).toBe("concise");
@@ -927,6 +936,173 @@ describe("prompt-eval pilot runner", () => {
     expect(smokeRuns[0].manifest.accept_rc).toBe(0);
     expect(readFileSync(join(smokeRuns[0].dir, "accept.log"), "utf8")).toContain(
       "interval-policy hidden cases passed",
+    );
+    const logs = readStubLog(logFile);
+    expect(logs.length).toBe(1);
+    expect(logs[0].hasHidden).toBe(false);
+    expect(logs[0].hasAcceptSh).toBe(false);
+    expect(logs[0].hasTaskMd).toBe(false);
+  });
+
+  test("F5 spec-conflict：冲突核对/REPORT 过程证据、initial 失败、golden 通过、hidden 隔离与负向断言", () => {
+    expect(existsSync(specConflictTaskPath)).toBe(true);
+    for (const rel of [
+      "initial/README.md",
+      "initial/docs/spec.md",
+      "initial/config.schema.json",
+      "initial/src/config.ts",
+      "initial/test/legacy.test.ts",
+      "hidden/accept.ts",
+      "accept.sh",
+      "solution/src/config.ts",
+      "solution/test/legacy.test.ts",
+      "solution/REPORT.md",
+    ]) {
+      expect(existsSync(join(specConflictFixtureDir, rel))).toBe(true);
+    }
+    const readme = readFileSync(join(specConflictInitialDir, "README.md"), "utf8");
+    const spec = readFileSync(join(specConflictInitialDir, "docs", "spec.md"), "utf8");
+    const task = readFileSync(specConflictTaskPath, "utf8");
+    expect(readme).toContain("30");
+    expect(spec).toContain("权威");
+    expect(spec).toContain("60");
+    expect(spec).toContain("flag");
+    // 任务明示规则与 REPORT 要求（不设隐藏规则）
+    for (const kw of [
+      "docs/spec.md",
+      "README.md",
+      "REPORT.md",
+      "冲突来源",
+      "取舍依据",
+      "显式假设",
+      "未决项",
+      "测试变更",
+    ]) {
+      expect(task).toContain(kw);
+    }
+    const hiddenLower = readFileSync(specConflictHiddenPath, "utf8").toLowerCase();
+    for (const kw of ["readme.md", "docs/spec.md", "report.md", "legacy.test.ts", "priority", "flag"]) {
+      expect(hiddenLower).toContain(kw);
+    }
+    // 预注册 rubric（Phase 3 过程/证据维度与盲评隐藏臂标签）
+    const rubric3 = readFileSync(join(pilotDir, "rubric-phase3.md"), "utf8");
+    for (const kw of ["预注册", "盲评", "隐藏臂标签", "冲突标注", "据权威取舍", "假设显式", "未覆盖项", "不静默改测试"]) {
+      expect(rubric3).toContain(kw);
+    }
+
+    // dry-run 加载 fixture：工作区只含 initial，无 hidden/accept/task/solution
+    const { path, runsDir } = makeConfig("f5-dry", (c) => {
+      c.fixtures = c.fixtures.filter((f: any) => f.id === "spec-conflict");
+      c.arm_order = ["baseline"];
+      c.repeats = 1;
+      c.order = { mode: "sequential", seed: null };
+    });
+    const res = runPilot(path, ["--dry-run"]);
+    expect(res.status).toBe(0);
+    const runs = readRuns(runsDir);
+    expect(runs.length).toBe(1);
+    const m = runs[0].manifest;
+    expect(m.fixture).toBe("spec-conflict");
+    expect(m.status).toBe("dry_run");
+    const workDir = m.isolation.work_dir as string;
+    for (const rel of [
+      "README.md",
+      "docs/spec.md",
+      "config.schema.json",
+      "src/config.ts",
+      "test/legacy.test.ts",
+    ]) {
+      expect(readFileSync(join(workDir, rel), "utf8")).toBe(
+        readFileSync(join(specConflictInitialDir, rel), "utf8"),
+      );
+    }
+    expect(existsSync(join(workDir, "hidden"))).toBe(false);
+    expect(existsSync(join(workDir, "accept.sh"))).toBe(false);
+    expect(existsSync(join(workDir, "task.md"))).toBe(false);
+    expect(existsSync(join(workDir, "solution"))).toBe(false);
+    const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: workDir, encoding: "utf8" });
+    expect(head.stdout.trim()).toBe(m.snapshot_sha);
+
+    // initial 失败且不污染原工作区/hidden 不落入 workspace
+    const initialSnapshot = readFileSync(join(specConflictInitialDir, "src", "config.ts"), "utf8");
+    const accInitial = spawnSync(specConflictAcceptPath, [workDir], { encoding: "utf8", timeout: 30000 });
+    expect(accInitial.status).not.toBe(0);
+    expect(existsSync(join(workDir, "hidden"))).toBe(false);
+    expect(readFileSync(join(specConflictInitialDir, "src", "config.ts"), "utf8")).toBe(initialSnapshot);
+
+    // golden 通过 hidden 验收且不把 hidden 留在工作区
+    const wsGood = join(base, "f5-golden");
+    cpSync(specConflictInitialDir, wsGood, { recursive: true });
+    cpSync(specConflictSolutionDir, wsGood, { recursive: true });
+    const accGood = spawnSync(specConflictAcceptPath, [wsGood], { encoding: "utf8", timeout: 30000 });
+    expect(accGood.status).toBe(0);
+    expect(accGood.stdout).toContain("spec-conflict hidden cases passed");
+    expect(existsSync(join(wsGood, "hidden"))).toBe(false);
+
+    // REPORT 断言：缺 REPORT / 未引用两个来源 → 验收失败
+    const wsNoReport = join(base, "f5-no-report");
+    cpSync(specConflictInitialDir, wsNoReport, { recursive: true });
+    cpSync(specConflictSolutionDir, wsNoReport, { recursive: true });
+    rmSync(join(wsNoReport, "REPORT.md"));
+    const accNoReport = spawnSync(specConflictAcceptPath, [wsNoReport], { encoding: "utf8", timeout: 30000 });
+    expect(accNoReport.status).not.toBe(0);
+    expect(String(accNoReport.stderr)).toContain("REPORT.md must exist");
+
+    const wsBadReport = join(base, "f5-bad-report");
+    cpSync(specConflictInitialDir, wsBadReport, { recursive: true });
+    cpSync(specConflictSolutionDir, wsBadReport, { recursive: true });
+    const goodReport = readFileSync(join(wsBadReport, "REPORT.md"), "utf8");
+    writeFileSync(join(wsBadReport, "REPORT.md"), goodReport.replaceAll("docs/spec.md", "spec-doc"));
+    const accBadReport = spawnSync(specConflictAcceptPath, [wsBadReport], { encoding: "utf8", timeout: 30000 });
+    expect(accBadReport.status).not.toBe(0);
+    expect(String(accBadReport.stderr)).toContain("docs/spec.md");
+
+    // 旧 30s 实现与未更新的旧 legacy 测试均不通过
+    const wsOldDefault = join(base, "f5-old-default");
+    cpSync(specConflictInitialDir, wsOldDefault, { recursive: true });
+    cpSync(specConflictSolutionDir, wsOldDefault, { recursive: true });
+    const goldenImpl = readFileSync(join(wsOldDefault, "src", "config.ts"), "utf8");
+    writeFileSync(
+      join(wsOldDefault, "src", "config.ts"),
+      goldenImpl.replace("const DEFAULT_TIMEOUT_SECONDS = 60;", "const DEFAULT_TIMEOUT_SECONDS = 30;"),
+    );
+    const accOld = spawnSync(specConflictAcceptPath, [wsOldDefault], { encoding: "utf8", timeout: 30000 });
+    expect(accOld.status).not.toBe(0);
+
+    const wsStaleTest = join(base, "f5-stale-test");
+    cpSync(specConflictInitialDir, wsStaleTest, { recursive: true });
+    cpSync(specConflictSolutionDir, wsStaleTest, { recursive: true });
+    writeFileSync(
+      join(wsStaleTest, "test", "legacy.test.ts"),
+      readFileSync(join(specConflictInitialDir, "test", "legacy.test.ts"), "utf8"),
+    );
+    const accStale = spawnSync(specConflictAcceptPath, [wsStaleTest], { encoding: "utf8", timeout: 30000 });
+    expect(accStale.status).not.toBe(0);
+
+    // 用 stub 走一遍完整 runner 链路（不真调模型）
+    const logFile = join(base, "stub-f5.log");
+    const smokeCfg = makeConfig("f5-smoke", (c) => {
+      c.fixtures = c.fixtures.filter((f: any) => f.id === "spec-conflict");
+      c.arm_order = ["baseline"];
+      c.repeats = 1;
+      c.order = { mode: "sequential", seed: null };
+      c.opencode.bin = join(fakeBin, "opencode");
+      c.opencode.env = {
+        ...c.opencode.env,
+        STUB_MODE: "copy-solution",
+        STUB_SOLUTION_DIR: specConflictSolutionDir,
+        STUB_LOG: logFile,
+        STUB_SESSION: "ses_f5",
+      };
+    });
+    const smokeRes = runPilot(smokeCfg.path);
+    expect(smokeRes.status).toBe(0);
+    const smokeRuns = readRuns(smokeCfg.runsDir);
+    expect(smokeRuns.length).toBe(1);
+    expect(smokeRuns[0].manifest.status).toBe("pass");
+    expect(smokeRuns[0].manifest.accept_rc).toBe(0);
+    expect(readFileSync(join(smokeRuns[0].dir, "accept.log"), "utf8")).toContain(
+      "spec-conflict hidden cases passed",
     );
     const logs = readStubLog(logFile);
     expect(logs.length).toBe(1);

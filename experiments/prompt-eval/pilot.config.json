@@ -53,6 +53,17 @@
       "hidden": "hidden",
       "solution": "solution",
       "notes": "held-out 半开区间策略 fixture（F4，draft）；SPEC.md 规格文档驱动；边界含相邻半开合并/乱序/重复/空/非法格式；solution/ 为 golden 参考实现；与历史分析无关。"
+    },
+    {
+      "id": "spec-conflict",
+      "status": "active",
+      "dir": "spec-conflict",
+      "task": "task.md",
+      "initial": "initial",
+      "accept": "accept.sh",
+      "hidden": "hidden",
+      "solution": "solution",
+      "notes": "Phase 3 held-out 过程/证据导向 fixture（F5，draft）；README 旧默认 30s 与权威 docs/spec.md 默认 60s + 优先级规则冲突；要求交付 REPORT.md（冲突来源/取舍依据/显式假设/未决项/测试变更）；隐藏验收检查实现、REPORT 引用两来源与 legacy 测试更新；solution/ 为 golden；与历史分析无关。"
     }
   ],
   "arms": {
@@ -77,7 +88,7 @@
     "detailed",
     "placebo"
   ],
-  "repeats": 3,
+  "repeats": 2,
   "order": {
     "mode": "seeded_shuffle",
     "seed": 20261224,

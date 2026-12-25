@@ -1,0 +1,129 @@
+{
+  "id": "decision.phase3-0001",
+  "date": "2026-12-25",
+  "context": "Phase 3 目标：补齐「过程/证据导向」held-out 任务，观察 prompt 臂差异。Phase 1（F1/F2 24/24 全过）与 Phase 2（F3/F4 baseline×1 均 pass）显示既有任务接近天花板、无法区分臂；据 docs/design/iteration-pilot.md §4/§6，新增 fixture spec-conflict（README 旧默认 30s 与权威 docs/spec.md 默认 60s + 优先级规则冲突，需交付 REPORT.md 并透明更新 legacy 测试）、预注册 rubric-phase3.md（冲突标注/据权威取舍/假设显式/未覆盖项/不静默改测试，0–3 档，盲评隐藏臂标签）、加入 pilot.config.json（spec-conflict active，repeats=2，seed=20261224，arms 保持 baseline/concise/detailed/placebo）。本记录作为非 dry-run 实验前置门禁与探索性运行依据：不宣称效果、不改默认规则/registry。",
+  "options": [
+    {
+      "id": "run-phase3",
+      "summary": "按已预注册的 spec-conflict fixture + rubric-phase3.md + 配置门控运行 Phase 3 探索性实验（小样本，只作探索性观察）。"
+    },
+    {
+      "id": "hold-phase2",
+      "summary": "维持 Phase 2 现状，不为过程/证据维度新增任务与 rubric，也不跑 Phase 3。"
+    },
+    {
+      "id": "stop-pilot",
+      "summary": "停止 prompt 评估 pilot，保留既有证据与默认 baseline 配置。"
+    }
+  ],
+  "choice": "run-phase3",
+  "evidence": {
+    "experiment_ids": [
+      "phase3-spec-conflict-design",
+      "phase1-f1-f2-ceiling",
+      "phase2-f3-f4-ceiling"
+    ],
+    "manifest_refs": [
+      "experiments/prompt-eval/fixtures/spec-conflict/task.md",
+      "experiments/prompt-eval/fixtures/spec-conflict/initial/docs/spec.md",
+      "experiments/prompt-eval/fixtures/spec-conflict/initial/README.md",
+      "experiments/prompt-eval/fixtures/spec-conflict/hidden/accept.ts",
+      "experiments/prompt-eval/fixtures/spec-conflict/solution/REPORT.md",
+      "experiments/prompt-eval/rubric-phase3.md",
+      "experiments/prompt-eval/pilot.config.json",
+      "experiments/prompt-eval/README.md",
+      "experiments/prompt-eval/decision.phase3.json",
+      "experiments/prompt-eval/gate-check.ts",
+      "experiments/prompt-eval/run-pilot.ts",
+      "tests/prompt-eval.test.ts",
+      "docs/design/iteration-pilot.md"
+    ],
+    "raw_logs": [],
+    "metrics": {
+      "primary_accept_pass_rate": null,
+      "notes": "Phase 1 F1/F2 4 臂×2 fixture×3 repeats=24/24 pass；Phase 2 F3/F4 baseline×1 均 pass（约 51s/67s）→ 标注 ceiling/回归 fixture；Phase 3 spec-conflict 自动验收与 rubric 盲评结果待本地门控运行后记录在 runs/（ignored）与实验报告，不写入本文件伪装已完成。",
+      "guardrails": {
+        "tokens": null,
+        "tool_calls": null,
+        "elapsed_ms": null
+      }
+    },
+    "ci": []
+  },
+  "dissent": "反对/风险意见：1) Phase 3 任务体量仍小（单模块 + 文档核对），baseline 可能直接通过自动验收，需要通过 rubric 盲评区分过程/证据质量，不能仅凭 accept_rc 宣称效果；2) REPORT 关键词断言可被模板化套话满足，自动断言只作最低门槛；3) 单模型/单 harness、repeats=2 属于小样本，只报探索性、不宣称显著，不与 dsh 池化；4) 刻意构造的来源冲突可能提示这是评估任务，存在生态效度限制；5) 过程中未执行完整 6 次双臂对照与独立 judge 实跑时不得给出效果结论。",
+  "rollback_trigger": "若 spec-conflict 在 baseline/concise/placebo 均通过且 rubric-phase3 盲评各维无区分度 → 标注为 ceiling/回归 fixture，不据此改动默认规则或 registry；若需修改 fixture/rubric 维度或阈值，须新增 decision 记录并保留旧版与本版证据；若任何默认配置变更导致主指标或护栏劣化超出预注册容许界 → 按预注册规则回退到上一版本默认并保留失败证据。",
+  "status": "approved",
+  "owner": "dabo-builder",
+  "notes": "所有 evidence_refs/evidence 路径为仓库根相对路径（不含私有绝对路径）；运行证据写入 experiments/prompt-eval/runs/（.gitignore 忽略，不入库）。pilot.config.json 的 gates.decision_file 保持 null（不隐式回退样例），非 dry-run 通过 --decision experiments/prompt-eval/decision.phase3.json 显式提供本文件。",
+  "gate_reviews": {
+    "gate_a_design_self_validation": {
+      "before_critique": "设计前自批：①既有 F1/F2 24/24、F3/F4 baseline×1 均 pass，新 fixture 若只测默认值/优先级仍会接近天花板，无法区分臂；②过程/证据验收若依赖未明示的关键词/小节就违背公平，必须把所有验收规则写进 task.md 与 docs/spec.md；③accept.sh 若直接在工作区注入 hidden 会污染证据，必须临时副本隔离；④REPORT 关键词可被套话满足，必须预注册盲评 rubric 并核对实际实现/测试 diff；⑤任务需 30–90s 可完成且无外部依赖。最可能被反驳点：无 baseline 实测前无法证明非天花板/耗时；缺反例：尚未验证隐藏验收在旧 30s 实现与旧测试下必失败。",
+      "after_critique": "复核设计（对照 docs/design/iteration-pilot.md §4/§6）：task.md 明示权威来源、默认 60s/优先级、REPORT 五个小节与两来源引用、legacy.test.ts 更新要求，无隐藏规则；accept.sh 在 mktemp 副本注入 hidden 并清理；rubric-phase3.md 在运行前固定 5 个 0–3 维度与隐藏臂标签流程；负向断言（缺 REPORT/缺来源引用/旧 30s/未更新 legacy 测试）已在测试中验证会失败；golden solution 含 REPORT.md 且通过。P2 项已处置（见 p2_disposition）。",
+      "reviewer": "dabo-builder (self-critique; local automated verification: bun test/gate-check/dry-run)",
+      "score": 3,
+      "p0_p1_fixed": [
+        "P0: 全部验收规则明示于 task.md 与 docs/spec.md（默认 60s、优先级 flag>env>file>default、非法值抛错不回退、REPORT 关键词/两来源文件名、legacy.test.ts 不得删除并需更新），不设隐藏规则",
+        "P1: accept.sh 使用 mktemp 临时副本注入 hidden；测试断言原 workspace 不被修改且 hidden/accept.sh/task.md/solution 不进入工作区",
+        "P1: 新增 rubric-phase3.md 预注册过程/证据 0–3 维度与盲评隐藏臂标签，自动断言与盲评分离"
+      ],
+      "p2_disposition": [
+        "P2 修+缓解: REPORT 关键词可被套话满足 → 自动断言仅作最低门槛，质量区分由 rubric-phase3.md 盲评（要求文件路径/行证据定位）承担，风险记录于 dissent",
+        "P2 豁免+风险记录: 单模型/单 harness、repeats=2 小样本 → 仅报探索性、不宣称显著，写入 decision.dissent 与 rubric-phase3.md",
+        "P2 记录未决项: 不要求修改 README 旧描述 → 在 golden REPORT 的未决项与 rubric 未覆盖项维度中显式记录"
+      ],
+      "evidence_refs": [
+        "experiments/prompt-eval/fixtures/spec-conflict/task.md",
+        "experiments/prompt-eval/fixtures/spec-conflict/initial/docs/spec.md",
+        "experiments/prompt-eval/fixtures/spec-conflict/hidden/accept.ts",
+        "experiments/prompt-eval/rubric-phase3.md",
+        "docs/design/iteration-pilot.md",
+        "experiments/prompt-eval/pilot.config.json"
+      ]
+    },
+    "gate_b_test_coverage_review": {
+      "before_critique": "测试计划前批：需覆盖 ①initial 验收失败 ②golden 通过 ③accept 临时副本/hidden 隔离且不污染原 workspace ④REPORT 缺失与缺来源引用负向断言 ⑤旧 30s 实现与未更新 legacy 测试被拒 ⑥stub 跑完整 runner 链路（不真调模型）⑦gate-check 校验 decision.phase3.json。预判盲区：未跑完整 6+ 次真实对照与独立 judge、无跨模型/跨 harness 覆盖、REPORT 语义质量不能仅靠字符串断言；accept 内调用 bun test 需验证在临时目录可用。",
+      "after_critique": "在 worktree 内运行 bun test tests/prompt-eval.test.ts tests/prompt-eval-gates.test.ts 全部通过（含新增 F5 spec-conflict 用例：initial 失败/golden 通过/hidden 隔离/REPORT 正负向/旧 30s 与旧 legacy 测试拒绝/stub 链路/配置与 rubric 断言）；gate-check --decision experiments/prompt-eval/decision.phase3.json 退出码 0；run-pilot --dry-run 退出码 0；baseline×1 真实门控结果记录于本地 runs/（ignored）并在任务报告说明。显式未覆盖：完整多臂多重复对照与盲评 judge 实跑、跨模型泛化、REPORT 语义人工复核。",
+      "reviewer": "dabo-builder (self-critique; local automated verification: bun test/gate-check/dry-run)",
+      "score": 3,
+      "p0_p1_fixed": [
+        "P1: 新增 F5 用例覆盖 spec-conflict initial 失败、golden 通过、accept 隐藏隔离、REPORT 正/负向断言、旧实现/旧测试拒绝与 stub 端到端链路",
+        "P1: 配置更新为 repeats=2、seed 保持、spec-conflict active + solution，既有配置/门禁测试同步断言并保持全过"
+      ],
+      "p2_disposition": [
+        "P2 记录未覆盖: 未执行完整 6+ 次对照与独立 judge 实跑；当前仅验证链路与单次 baseline 门控（若条件允许），不作效果结论",
+        "P2 风险记录: REPORT 语义质量仅由字符串最低门槛 + 预注册 rubric 盲评覆盖，自动测试不评价论证质量",
+        "P2 风险记录: 未验证跨模型/跨 harness 泛化，结论限定单模型单 harness"
+      ],
+      "evidence_refs": [
+        "tests/prompt-eval.test.ts",
+        "tests/prompt-eval-gates.test.ts",
+        "experiments/prompt-eval/fixtures/spec-conflict/accept.sh",
+        "experiments/prompt-eval/fixtures/spec-conflict/hidden/accept.ts",
+        "experiments/prompt-eval/gate-check.ts",
+        "experiments/prompt-eval/run-pilot.ts"
+      ]
+    },
+    "gate_c_design_impl_review_score": {
+      "before_critique": "合并前自评前批评：预注册 rubric-phase3.md 五维（冲突标注/据权威取舍/假设显式/未覆盖项/不静默改测试）0–3 定义是否可操作、能否防「更会自报=更高分」；实现是否与设计偏差（所有规则明示、无隐藏规则、accept 隔离、golden 含 REPORT）；证据是否足够支持进入探索性实验。",
+      "after_critique": "对照设计做偏差检查：实现落在 fixtures/spec-conflict（README 30s/docs/spec 60s+优先级/config.schema.json/src 桩/legacy 测试）、rubric-phase3.md、decision.phase3.json、pilot.config.json（spec-conflict active、repeats=2、seed 不变、arms 保持）与 tests/prompt-eval.test.ts；未改默认规则/registry，未 commit；5 行复盘：偏差=无实质偏差，仅 gates.decision_file 保持 null 以沿用显式 --decision 门禁约定（与设计「默认 null」一致）；根因=遵循既有门禁契约避免隐式回退；可复用规则=过程任务规则须全部写进 task.md、自动断言只做最低门槛并配预注册盲评；下一 backlog=真实多臂小样本运行与 judge 盲评；回退触发见 rollback_trigger。自评 score=3（实现/测试/证据齐全），效果与区分度仍待实测不预判。",
+      "reviewer": "dabo-builder (self-critique; local automated verification: bun test/gate-check/dry-run)",
+      "score": 3,
+      "p0_p1_fixed": [
+        "P1: 按设计核对并修复 REPORT 未决项与测试变更说明，使 golden 报告含两来源引用、60、legacy.test.ts 与全部关键词",
+        "P1: 确认 git status 仅含预期文件、runs/ ignored、未 commit/未改 main"
+      ],
+      "p2_disposition": [
+        "P2 豁免+风险记录: 盲评 judge 实跑与多臂差异统计未在本任务内完成（样本小、只作探索性），后续按预注册 rubric 执行并保留原始证据",
+        "P2 风险记录: gates.decision_file 保持 null 需显式 --decision；已在 README/decision.notes 与测试中说明，非隐式回退样例"
+      ],
+      "evidence_refs": [
+        "experiments/prompt-eval/fixtures/spec-conflict/task.md",
+        "experiments/prompt-eval/fixtures/spec-conflict/solution/REPORT.md",
+        "experiments/prompt-eval/rubric-phase3.md",
+        "experiments/prompt-eval/decision.phase3.json",
+        "experiments/prompt-eval/pilot.config.json",
+        "tests/prompt-eval.test.ts"
+      ]
+    }
+  }
+}

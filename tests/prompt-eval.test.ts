@@ -1955,6 +1955,27 @@ describe("prompt-eval pilot runner", () => {
   test("模板与样例字段齐全", () => {
     const manifestExample = JSON.parse(readFileSync(join(pilotDir, "manifest.example.json"), "utf8"));
     for (const k of requiredManifestKeys) expect(Object.prototype.hasOwnProperty.call(manifestExample, k)).toBe(true);
+    for (const k of [
+      "prompt_type",
+      "config_arm_id",
+      "config_snapshot",
+      "config_snapshot_hash",
+      "effective_agent",
+      "effective_model",
+      "effective_variant",
+      "effective_model_spec",
+      "requested_params",
+      "param_records",
+      "thinking",
+      "prompt_pack_id",
+      "prompt_pack_version",
+      "prompt_pack_hash",
+      "prompt_pack_status",
+      "model_profile_source",
+      "model_profile_base",
+    ]) {
+      expect(Object.prototype.hasOwnProperty.call(manifestExample, k)).toBe(true);
+    }
 
     const decision = JSON.parse(readFileSync(join(pilotDir, "decision.example.json"), "utf8"));
     for (const k of [
@@ -1981,5 +2002,313 @@ describe("prompt-eval pilot runner", () => {
     expect(typeof pilotCfg.gates.notes).toBe("string");
     expect(pilotCfg.gates.notes).toContain("--decision");
     expect(pilotCfg.gates.notes).toContain("decision_file=null");
+  });
+
+  test("配置臂与 prompt_packs 样例：draft 结构、不设默认、param 支持能力显式配置", () => {
+    const cfg = JSON.parse(readFileSync(repoConfigPath, "utf8"));
+    expect(Array.isArray(cfg.config_arms)).toBe(true);
+    expect(cfg.config_arms.length).toBeGreaterThan(0);
+    expect(Array.isArray(cfg.config_arm_selection)).toBe(true);
+    expect(cfg.config_arm_selection).toEqual([]);
+    expect(typeof cfg.opencode.param_flags).toBe("object");
+    expect(Array.isArray(cfg.opencode.param_flags)).toBe(false);
+    expect(Object.keys(cfg.opencode.param_flags)).toEqual([]);
+    expect(cfg.opencode.thinking_support).toBe("unsupported/recorded");
+    expect(typeof cfg.opencode.thinking_note).toBe("string");
+    expect(cfg.opencode.thinking_note).toContain("--thinking");
+
+    const seen = new Set<string>();
+    for (const ca of cfg.config_arms) {
+      expect(typeof ca.id).toBe("string");
+      expect(seen.has(ca.id)).toBe(false);
+      seen.add(ca.id);
+      expect(ca.status).toBe("draft");
+      expect(Boolean(ca.base_arm) || Boolean(ca.type)).toBe(true);
+      expect(typeof ca.agent).toBe("string");
+      expect(typeof ca.model).toBe("string");
+      expect(Object.prototype.hasOwnProperty.call(ca, "variant")).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(ca, "thinking")).toBe(true);
+      expect(typeof ca.params).toBe("object");
+      expect(Object.prototype.hasOwnProperty.call(ca, "prompt_pack")).toBe(true);
+    }
+
+    const registry = JSON.parse(readFileSync(registryPath, "utf8"));
+    expect(Array.isArray(registry.prompt_packs)).toBe(true);
+    expect(registry.prompt_packs.length).toBeGreaterThan(0);
+    for (const p of registry.prompt_packs) {
+      expect(typeof p.id).toBe("string");
+      expect(p.status).toBe("draft");
+      expect(typeof p.version).toBe("string");
+      expect(typeof p.text).toBe("string");
+      expect(p.text.length).toBeGreaterThan(0);
+      expect(p.text.length).toBeLessThan(1000);
+    }
+    for (const ca of cfg.config_arms) {
+      if (ca.prompt_pack) {
+        expect(registry.prompt_packs.some((p: any) => p.id === ca.prompt_pack)).toBe(true);
+      }
+    }
+
+    // 示例配置臂遵循 single-factor：相对 base_arm/opencode 默认仅改一个因子（组合臂必须在 notes 标明）
+    const ids = cfg.config_arms.map((ca: any) => ca.id);
+    expect(ids).toContain("cfg-baseline-recorded");
+    expect(ids).toContain("cfg-variant-draft");
+    expect(ids).toContain("cfg-prompt-pack-draft");
+    expect(ids).not.toContain("cfg-variant-pack-draft");
+    const defaults = {
+      agent: cfg.opencode.agent,
+      model: cfg.opencode.model,
+      variant: cfg.opencode.variant ?? null,
+      thinking: null,
+      params: {},
+      prompt_pack: null,
+    };
+    for (const ca of cfg.config_arms) {
+      const base = ca.base_arm ? cfg.arms[ca.base_arm] : null;
+      expect(base).toBeTruthy();
+      const ref = {
+        agent: base.agent ?? defaults.agent,
+        model: base.model ?? defaults.model,
+        variant: base.variant !== undefined ? base.variant : defaults.variant,
+        thinking: base.thinking ?? defaults.thinking,
+        params: base.params ?? defaults.params,
+        prompt_pack: base.prompt_pack ?? defaults.prompt_pack,
+      };
+      const factors = [
+        ca.agent !== ref.agent,
+        ca.model !== ref.model,
+        (ca.variant ?? null) !== (ref.variant ?? null),
+        (ca.thinking ?? null) !== (ref.thinking ?? null),
+        JSON.stringify(ca.params) !== JSON.stringify(ref.params),
+        (ca.prompt_pack ?? null) !== (ref.prompt_pack ?? null),
+      ];
+      const changed = factors.filter(Boolean).length;
+      if (changed > 1) {
+        expect(String(ca.notes)).toContain("组合臂");
+      } else {
+        expect(changed).toBeLessThanOrEqual(1);
+      }
+    }
+    const variantArm = cfg.config_arms.find((ca: any) => ca.id === "cfg-variant-draft");
+    expect(variantArm.variant).toBe("draft-variant");
+    expect(variantArm.prompt_pack).toBeNull();
+    expect(variantArm.thinking).toBeNull();
+    expect(variantArm.params).toEqual({});
+    const packArm = cfg.config_arms.find((ca: any) => ca.id === "cfg-prompt-pack-draft");
+    expect(packArm.prompt_pack).toBe("pack-draft-v0");
+    expect(packArm.variant).toBeNull();
+    expect(packArm.thinking).toBeNull();
+    expect(packArm.params).toEqual({});
+  });
+
+  test("config_arms dry-run 矩阵：model_profile 覆盖、variant 拼接、不支持 params 记录、prompt_pack 注入/hash、config 快照", () => {
+    const registry = JSON.parse(readFileSync(registryPath, "utf8"));
+    const pack = registry.prompt_packs.find((p: any) => p.id === "pack-draft-v0");
+    expect(pack).toBeTruthy();
+    const packHash = sha256(JSON.stringify({ id: pack.id, version: pack.version, text: pack.text }));
+    const taskText = readFileSync(taskPath, "utf8");
+    const conciseBundle = registry.bundles.find((b: any) => b.id === "concise-v0");
+    const conciseAdded = conciseBundle.entry_ids
+      .map((id: string) => registry.entries.find((e: any) => e.id === id).text)
+      .join("\n");
+
+    const dryLog = join(base, "stub-config-arms-dry.log");
+    const { path, runsDir } = makeConfig("config-arms-dry", (c) => {
+      c.fixtures = c.fixtures.filter((f: any) => f.id === "csv-parse");
+      c.repeats = 1;
+      c.order = { mode: "sequential", seed: null };
+      c.config_arms = [
+        {
+          id: "cfg-variant-pack",
+          status: "draft",
+          type: "model_profile",
+          base_arm: "baseline",
+          agent: "cfg-agent-a",
+          model: "provider/model-a",
+          variant: "variant-a",
+          thinking: "thinking-high",
+          params: { temperature: 0.25, top_p: 0.95 },
+          prompt_pack: "pack-draft-v0",
+        },
+        {
+          id: "cfg-concise-default",
+          status: "draft",
+          base_arm: "concise",
+          agent: "cfg-agent-b",
+          model: "provider/model-b",
+          variant: null,
+          thinking: null,
+          params: {},
+          prompt_pack: null,
+        },
+        {
+          id: "cfg-standalone",
+          status: "draft",
+          type: "model_profile",
+          agent: "cfg-agent-c",
+          model: "provider/model-c",
+          variant: null,
+          thinking: null,
+          params: {},
+          prompt_pack: "pack-draft-v0",
+        },
+      ];
+      c.opencode.bin = join(fakeBin, "opencode");
+      c.opencode.env = { ...c.opencode.env, STUB_LOG: dryLog };
+    });
+    const res = runPilot(path, [
+      "--dry-run",
+      "--config-arms",
+      "cfg-variant-pack,cfg-concise-default,cfg-standalone",
+    ]);
+    expect(res.status).toBe(0);
+    expect(existsSync(dryLog)).toBe(false); // dry-run 不调用模型
+    const runs = readRuns(runsDir);
+    expect(runs.length).toBe(3);
+    const ordered = runs.slice().sort((a, b) => a.manifest.plan_index - b.manifest.plan_index);
+    expect(ordered.map((r) => r.manifest.arm)).toEqual(["cfg-variant-pack", "cfg-concise-default", "cfg-standalone"]);
+    for (const r of ordered) {
+      expect(r.manifest.status).toBe("dry_run");
+      expect(r.manifest.gate_check.status).toBe("skipped_dry_run");
+      expect(r.manifest.plan_size).toBe(3);
+    }
+
+    const variantRun = ordered[0];
+    const vm = variantRun.manifest;
+    expect(vm.arm_type).toBe("model_profile");
+    expect(vm.prompt_type).toBe("task_only");
+    expect(vm.config_arm_id).toBe("cfg-variant-pack");
+    expect(vm.config_snapshot).toBeTruthy();
+    expect(vm.config_snapshot.config_arm_id).toBe("cfg-variant-pack");
+    expect(vm.config_snapshot.resolved.effective_model_spec).toBe("provider/model-a#variant-a");
+    expect(vm.config_snapshot_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(vm.config_snapshot_hash).toBe(sha256(JSON.stringify(vm.config_snapshot)));
+    expect(vm.effective_agent).toBe("cfg-agent-a");
+    expect(vm.effective_model).toBe("provider/model-a");
+    expect(vm.effective_variant).toBe("variant-a");
+    expect(vm.effective_model_spec).toBe("provider/model-a#variant-a");
+    expect(vm.model_profile).toBe("config_arm:cfg-variant-pack");
+    expect(vm.model_profile_source).toBe("config_arm");
+    expect(vm.model_profile_base).toBe("baseline-opencode");
+    expect(vm.config_snapshot.resolved.model_profile).toBe("config_arm:cfg-variant-pack");
+    expect(vm.config_snapshot.resolved.model_profile_source).toBe("config_arm");
+    expect(vm.config_snapshot.resolved.model_profile_base).toBe("baseline-opencode");
+    expect(vm.agent).toBe("cfg-agent-a");
+    expect(vm.model).toBe("provider/model-a");
+    expect(vm.requested_params).toEqual({ temperature: 0.25, top_p: 0.95 });
+    expect(vm.param_records.length).toBe(2);
+    for (const rec of vm.param_records) {
+      expect(rec.status).toBe("unsupported/recorded");
+      expect(rec.supported).toBe(false);
+      expect(rec.applied).toBe(false);
+      expect(rec.flag).toBeUndefined();
+    }
+    expect(vm.thinking.requested).toBe("thinking-high");
+    expect(vm.thinking.applied).toBe(false);
+    expect(vm.thinking.status).toBe("unsupported/recorded");
+    expect(vm.prompt_pack_id).toBe("pack-draft-v0");
+    expect(vm.prompt_pack_version).toBe("0.1");
+    expect(vm.prompt_pack_status).toBe("draft");
+    expect(vm.prompt_pack_hash).toBe(packHash);
+    expect(vm.bundle_id).toBeNull();
+    expect(readFileSync(join(variantRun.dir, "prompt.txt"), "utf8")).toBe(`${taskText}\n\n${pack.text}`);
+
+    const conciseRun = ordered[1];
+    const cm = conciseRun.manifest;
+    expect(cm.arm_type).toBe("task_plus_bundle");
+    expect(cm.prompt_type).toBe("task_plus_bundle");
+    expect(cm.config_arm_id).toBe("cfg-concise-default");
+    expect(cm.config_snapshot.resolved.base_arm).toBe("concise");
+    expect(cm.bundle_id).toBe("concise-v0");
+    expect(cm.effective_model_spec).toBe("provider/model-b");
+    expect(cm.effective_variant).toBeNull();
+    expect(cm.prompt_pack_id).toBeNull();
+    expect(cm.prompt_pack_hash).toBeNull();
+    expect(readFileSync(join(conciseRun.dir, "prompt.txt"), "utf8")).toBe(`${taskText}\n\n${conciseAdded}`);
+
+    const standaloneRun = ordered[2];
+    const sm = standaloneRun.manifest;
+    expect(sm.arm_type).toBe("model_profile");
+    expect(sm.prompt_type).toBe("task_only");
+    expect(sm.config_arm_id).toBe("cfg-standalone");
+    expect(sm.config_snapshot.resolved.base_arm).toBeNull();
+    expect(sm.bundle_id).toBeNull();
+    expect(sm.effective_agent).toBe("cfg-agent-c");
+    expect(sm.effective_model_spec).toBe("provider/model-c");
+    expect(sm.model_profile).toBe("config_arm:cfg-standalone");
+    expect(sm.model_profile_source).toBe("config_arm");
+    expect(sm.model_profile_base).toBe("baseline-opencode");
+    expect(sm.prompt_pack_hash).toBe(packHash);
+    expect(readFileSync(join(standaloneRun.dir, "prompt.txt"), "utf8")).toBe(`${taskText}\n\n${pack.text}`);
+
+    const bad = runPilot(path, ["--dry-run", "--config-arms", "no-such-config-arm"]);
+    expect(bad.status).not.toBe(0);
+    expect(String(bad.stderr)).toContain("no-such-config-arm");
+  });
+
+  test("config_arms 配置选择：opencode --agent/--model#variant 生效、params 不传、prompt_pack 注入、manifest 记录", () => {
+    const registry = JSON.parse(readFileSync(registryPath, "utf8"));
+    const pack = registry.prompt_packs.find((p: any) => p.id === "pack-draft-v0");
+    const packHash = sha256(JSON.stringify({ id: pack.id, version: pack.version, text: pack.text }));
+    const taskText = readFileSync(taskPath, "utf8");
+    const logFile = join(base, "stub-config-arms-run.log");
+    const { path, runsDir } = makeConfig("config-arms-run", (c) => {
+      c.fixtures = c.fixtures.filter((f: any) => f.id === "csv-parse");
+      c.repeats = 1;
+      c.order = { mode: "sequential", seed: null };
+      c.config_arms = [
+        {
+          id: "cfg-run",
+          status: "draft",
+          type: "model_profile",
+          base_arm: "baseline",
+          agent: "cfg-agent-run",
+          model: "provider/model-run",
+          variant: "variant-run",
+          thinking: "thinking-high",
+          params: { temperature: 0.3, top_p: 0.8 },
+          prompt_pack: "pack-draft-v0",
+        },
+      ];
+      c.config_arm_selection = ["cfg-run"];
+      c.opencode.bin = join(fakeBin, "opencode");
+      c.opencode.env = {
+        ...c.opencode.env,
+        STUB_MODE: "pass",
+        STUB_LOG: logFile,
+        STUB_SESSION: "ses_cfg_run",
+      };
+    });
+    const res = runPilot(path);
+    expect(res.status).toBe(0);
+    const runs = readRuns(runsDir);
+    expect(runs.length).toBe(1);
+    const m = runs[0].manifest;
+    expect(m.status).toBe("pass");
+    expect(m.gate_check.status).toBe("passed");
+    expect(m.config_arm_id).toBe("cfg-run");
+    expect(m.config_snapshot).toBeTruthy();
+    expect(m.config_snapshot_hash).toBe(sha256(JSON.stringify(m.config_snapshot)));
+    expect(m.model_profile).toBe("config_arm:cfg-run");
+    expect(m.model_profile_source).toBe("config_arm");
+    expect(m.model_profile_base).toBe("baseline-opencode");
+    expect(m.effective_model_spec).toBe("provider/model-run#variant-run");
+    expect(m.prompt_pack_id).toBe("pack-draft-v0");
+    expect(m.prompt_pack_hash).toBe(packHash);
+    expect(m.prompt_sha).toBe(sha256(`${taskText}\n\n${pack.text}`));
+    expect(m.requested_params).toEqual({ temperature: 0.3, top_p: 0.8 });
+    expect(m.param_records.map((r: any) => r.status)).toEqual(["unsupported/recorded", "unsupported/recorded"]);
+    expect(m.thinking.requested).toBe("thinking-high");
+    expect(m.thinking.applied).toBe(false);
+
+    const logs = readStubLog(logFile);
+    expect(logs.length).toBe(1);
+    const argv: string[] = logs[0].argv;
+    expect(argv[argv.indexOf("--agent") + 1]).toBe("cfg-agent-run");
+    expect(argv[argv.indexOf("--model") + 1]).toBe("provider/model-run#variant-run");
+    expect(argv).not.toContain("--thinking");
+    expect(argv.join(" ")).not.toContain("temperature");
+    expect(argv.join(" ")).not.toContain("top_p");
+    expect(argv[argv.length - 1]).toBe(`${taskText}\n\n${pack.text}`);
   });
 });

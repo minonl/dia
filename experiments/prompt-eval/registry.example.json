@@ -132,6 +132,15 @@
       "notes": "由 concise-v0 拆细并详写 detail 的候选版（draft，未验证，不得设为默认）。"
     }
   ],
+  "prompt_packs": [
+    {
+      "id": "pack-draft-v0",
+      "status": "draft",
+      "version": "0.1",
+      "text": "draft prompt_pack 占位（未验证候选）：仅在配置臂显式引用时作为附加 prompt bundle 文本注入；未经验证不得设为默认。",
+      "notes": "候选 prompt_pack 样例结构（draft）；不抄 pstack 长文，仅用于配置矩阵注入与 id/version/hash 记录。"
+    }
+  ],
   "model_profiles": [
     {
       "id": "baseline-opencode",

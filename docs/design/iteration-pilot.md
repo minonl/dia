@@ -41,6 +41,14 @@
 - pstack 等外部「魔法提示词/skill」作为候选 prompt bundle 与 baseline 对照评估，不先验假定有效。
 - 无证据不设默认；默认配置表可见、可切换、可回退。
 
+### 3.1 P0-2 配置矩阵与配置臂（最小骨架，draft）
+
+- **评估矩阵**：按 `how`（执行/步骤）、`why`（诊断/根因/取舍）、`who`（角色/审查/委派/写域）、`when`（触发/优先级/排期）记录「维度 × 配置臂」的自动验收与盲评结果、tokens/耗时、样本/CI、失败案例；配置臂 = 模型/agent/variant/参数/prompt_pack 的一组显式配置，每条结果均落 manifest 与 decision，未验证不设默认。
+- **配置化位置**：`experiments/prompt-eval/pilot.config.json` 新增 `config_arms`（至少 `id`、`base_arm` 或 `type`、`agent`、`model`、`variant`/`thinking` 记录、`params` 记录、可选 `prompt_pack`，默认全部 `draft`）与 `config_arm_selection`（默认空，不改变原有 arms 矩阵）；候选 `prompt_packs` 放 `registry.example.json`（示例仅占位短文本，不抄 pstack 长文）。可通过 `--config-arms <id,...>` 或配置 `config_arm_selection` 显式选择配置臂，按「配置臂 × fixture × repeats」生成配置矩阵；`--dry-run` 只生成矩阵计划与 manifest（不调模型、不跑验收）。
+- **single-factor 原则**：每个配置臂相对其 `base_arm` 只改变**一个**因子（agent / model / variant / prompt_pack / 单个参数）以便归因；若同时改变多个因子，必须在 `notes` 标明为组合臂，只能报组合效果、不得归因到单一因子。
+- **模型/参数支持限制**：`opencode run` 仅支持 `-m provider/model#variant`、`--agent`、`--auto`/`--standalone`/`--format json`、`-s`/`-w` 等；**没有** thinking-level / `temperature` / `top_p` 参数（`--thinking` 仅控制显示思考，不是 thinking level）。因此：`variant` 按 `provider/model#variant` 拼接并实际传入；`thinking` 与其他 `params` 仅当列入 `opencode.param_flags` 时才转成 CLI 参数，当前 `param_flags={}` 为空映射，未列入的 params 与 thinking 一律记为 `unsupported/recorded`（只记录、不传参、不假装生效），不得宣称 thinking-level 可用。
+- **配置快照与配置表/decision**：每条配置臂 manifest 记录 `config_arm_id`、`config_snapshot` 与 `config_snapshot_hash`、`effective_agent`/`effective_model`/`effective_variant`/`effective_model_spec`、`requested_params`/`param_records`、`thinking`、`prompt_pack_id`/`prompt_pack_version`/`prompt_pack_hash`（draft 注入时记录）；配置臂 `model_profile` 记为 `config_arm:<id>` 并以 `model_profile_source`/`model_profile_base` 注明继承来源，不误写成 `baseline-opencode`。`config_snapshot` 含原始 entry 与解析结果并随 manifest 落盘，禁止在其中放凭据/敏感信息；未来若含敏感 params 须在写 manifest 前剔除或脱敏。当前配置表所有臂/pack 均为 `draft`，不设 `default`；未来任何默认配置变更须按 §5 提交决策记录 + `audit` 审计（含证据 hash、回退触发与独立复核情况），并按 §4 决策规则先预注册再验证。
+
 ## 4. 最小 pilot 实验协议
 
 - **目的**：观察性历史分析只用于提出假设；效果由受控对照验证。

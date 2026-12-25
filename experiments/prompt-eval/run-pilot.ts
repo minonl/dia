@@ -23,6 +23,7 @@ import {
   seededShuffle,
   sha256,
 } from "./eval-lib.ts";
+import { validateGateReviews } from "./gate-check.ts";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const DEFAULT_CONFIG = join(SCRIPT_DIR, "pilot.config.json");
@@ -36,7 +37,19 @@ interface CliArgs {
   fixtures: string[] | null;
   arms: string[] | null;
   repeats: number | null;
+  decision: string | null;
 }
+
+interface GateCheckInfo {
+  status: "passed" | "skipped_dry_run";
+  required: boolean;
+  decision_file: string | null;
+  decision_sha: string | null;
+  decision_id: string | null;
+  note: string;
+}
+
+type GateCheckResult = { ok: true; info: GateCheckInfo } | { ok: false; error: string };
 
 interface BundleInfo {
   id: string;
@@ -93,6 +106,7 @@ function parseArgs(argv: string[]): CliArgs {
     fixtures: null,
     arms: null,
     repeats: null,
+    decision: null,
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -111,6 +125,8 @@ function parseArgs(argv: string[]): CliArgs {
     else if (a.startsWith("--arms=")) args.arms = parseCsvList(a.slice("--arms=".length), "--arms");
     else if (a === "--repeats") args.repeats = parsePositiveInt(takeValue("--repeats"), "--repeats");
     else if (a.startsWith("--repeats=")) args.repeats = parsePositiveInt(a.slice("--repeats=".length), "--repeats");
+    else if (a === "--decision") args.decision = resolve(takeValue("--decision"));
+    else if (a.startsWith("--decision=")) args.decision = resolve(a.slice("--decision=".length));
     else {
       throw new Error(`未知参数: ${a}`);
     }
@@ -120,6 +136,101 @@ function parseArgs(argv: string[]): CliArgs {
 
 function resolveFrom(baseDir: string, p: string): string {
   return isAbsolute(p) ? p : resolve(baseDir, p);
+}
+
+function configuredDecisionFile(cfg: Json, configDir: string): string | null {
+  const gatesCfg = cfg?.gates;
+  if (!gatesCfg || typeof gatesCfg !== "object") return null;
+  const raw = gatesCfg.decision_file;
+  if (typeof raw !== "string" || raw.trim().length === 0) return null;
+  return resolveFrom(configDir, raw);
+}
+
+/**
+ * 非 dry-run 实验的前置强制门禁：必须存在有效 gate_reviews。
+ * dry-run 允许跳过并在 info/输出/manifest 中注明 skipped_dry_run。
+ * decision 路径优先级：--decision（相对 cwd） > 配置 gates.decision_file（相对 config 目录）。
+ */
+function evaluateGateCheck(args: CliArgs, cfg: Json, configDir: string): GateCheckResult {
+  if (args.dryRun) {
+    const decisionPath = args.decision ?? configuredDecisionFile(cfg, configDir);
+    const info: GateCheckInfo = {
+      status: "skipped_dry_run",
+      required: false,
+      decision_file: decisionPath,
+      decision_sha: null,
+      decision_id: null,
+      note: "dry-run 跳过 gate-check（skipped_dry_run）",
+    };
+    return { ok: true, info };
+  }
+
+  const gatesCfg = cfg?.gates;
+  if (gatesCfg !== undefined && gatesCfg !== null && typeof gatesCfg !== "object") {
+    return { ok: false, error: "gate-check 拒绝运行：配置 gates 必须为对象（含 gates.decision_file）" };
+  }
+  if (
+    gatesCfg &&
+    typeof gatesCfg === "object" &&
+    gatesCfg.decision_file !== undefined &&
+    gatesCfg.decision_file !== null &&
+    typeof gatesCfg.decision_file !== "string"
+  ) {
+    return { ok: false, error: "gate-check 拒绝运行：配置 gates.decision_file 必须为字符串或 null" };
+  }
+
+  const decisionPath = args.decision ?? configuredDecisionFile(cfg, configDir);
+  if (!decisionPath) {
+    return {
+      ok: false,
+      error:
+        "gate-check 拒绝运行：非 dry-run 运行前必须提供有效 gate_reviews（见 docs/design/iteration-pilot.md §6）。" +
+        "请通过 --decision <decision.json> 或配置 gates.decision_file 指定 decision 文件；" +
+        "若只验证链路请加 --dry-run（dry-run 会跳过门禁并在 manifest 注明）。",
+    };
+  }
+
+  let decisionText: string;
+  try {
+    decisionText = readFileSync(decisionPath, "utf8");
+  } catch (e: any) {
+    return {
+      ok: false,
+      error: `gate-check ERROR: 无法读取 decision 文件 ${decisionPath}: ${e?.message ?? String(e)}`,
+    };
+  }
+
+  let doc: unknown;
+  try {
+    doc = JSON.parse(decisionText);
+  } catch (e: any) {
+    return {
+      ok: false,
+      error: `gate-check ERROR: decision 文件不是合法 JSON (${decisionPath}): ${e?.message ?? String(e)}`,
+    };
+  }
+
+  const errs = validateGateReviews(doc);
+  if (errs.length) {
+    return {
+      ok: false,
+      error: `gate-check FAIL (${errs.length}):\n${errs.map((e) => `- ${e}`).join("\n")}`,
+    };
+  }
+
+  const decisionId =
+    doc && typeof doc === "object" && !Array.isArray(doc) && typeof (doc as Json).id === "string"
+      ? ((doc as Json).id as string)
+      : null;
+  const info: GateCheckInfo = {
+    status: "passed",
+    required: true,
+    decision_file: decisionPath,
+    decision_sha: sha256(decisionText),
+    decision_id: decisionId,
+    note: "gate-check OK: 3 gates before/after critiques + evidence present",
+  };
+  return { ok: true, info };
 }
 
 function copyDirContents(srcDir: string, dstDir: string): void {
@@ -256,6 +367,7 @@ function preflightManifest(
   dryRun: boolean,
   order: OrderInfo,
   placebo: PlaceboInfo,
+  gateCheck: GateCheckInfo,
   error: string,
 ): string {
   const ts = new Date().toISOString();
@@ -294,6 +406,7 @@ function preflightManifest(
     plan_index: null,
     plan_size: null,
     placebo: placeboEvidence(placebo),
+    gate_check: gateCheck,
     isolation: null,
     artifacts: { manifest: "manifest.json" },
     config_sha: configSha,
@@ -309,6 +422,19 @@ async function main(): Promise<number> {
   const cfg: Json = JSON.parse(configText);
   const configDir = dirname(configPath);
   const configSha = sha256(configText);
+
+  // 实验前置强制门禁：非 dry-run 必须通过 gate-check；dry-run 跳过并注明。
+  const gateResult = evaluateGateCheck(args, cfg, configDir);
+  if (!gateResult.ok) {
+    console.error(gateResult.error);
+    return 1;
+  }
+  const gateCheck = gateResult.info;
+  console.log(
+    gateCheck.status === "passed"
+      ? `gate-check OK: decision=${gateCheck.decision_file} sha=${gateCheck.decision_sha}`
+      : `gate-check: ${gateCheck.note}`,
+  );
 
   const registryPath = resolveFrom(configDir, cfg.paths.registry);
   const fixturesDir = resolveFrom(configDir, cfg.paths.fixtures_dir);
@@ -418,7 +544,7 @@ async function main(): Promise<number> {
     if (!within) {
       const err = `E_PLACEBO_LENGTH: actual=${actual} target=${target} tolerance=${tolerance} policy=${policy}`;
       if (policy === "fail") {
-        const dir = preflightManifest(cfg, configSha, runsDir, args.dryRun, order, placebo, err);
+        const dir = preflightManifest(cfg, configSha, runsDir, args.dryRun, order, placebo, gateCheck, err);
         console.error(`${err}（已写失败 manifest: ${dir}/manifest.json）`);
         return 1;
       }
@@ -520,6 +646,7 @@ async function main(): Promise<number> {
       plan_index: item.planIndex,
       plan_size: plan.length,
       placebo: armPlacebo,
+      gate_check: gateCheck,
       isolation: null,
       artifacts: {
         manifest: "manifest.json",

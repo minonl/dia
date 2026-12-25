@@ -76,4 +76,4 @@
 
 **记录字段**（建议加入 manifest/decision）：`gate_a/b/c: {before_critique, after_critique, reviewer, score, p0_p1_fixed, p2_disposition, evidence_refs, decision}`。
 
-**自动检查**：`bun experiments/prompt-eval/gate-check.ts --decision <decision.json>` 校验 `gate_reviews` 三道门是否包含前后批评、reviewer、P0/P1 修复列表、P2 处置与证据引用；退出码 0 才可进入下一阶段/合并。
+**自动检查**：`bun experiments/prompt-eval/gate-check.ts --decision <decision.json>` 校验 `gate_reviews` 三道门是否包含前后批评、reviewer、P0/P1 修复列表、P2 处置与证据引用；退出码 0 才可进入下一阶段/合并。`run-pilot.ts` 已在**非 dry-run 实验前强制接入**同一校验（复用导出的 `validateGateReviews`）：decision 由 `--decision <decision.json>` 或配置 `gates.decision_file` 提供（相对路径按 config 所在目录解析，CLI 优先）；配置默认 `gates.decision_file=null`（不隐式回退 `decision.example.json`），非 dry-run 必须显式 `--decision` 或在配置中显式配置真实 decision 文件；未显式提供/文件不可读/JSON 非法/`gate_reviews` 无效时拒绝运行（不写 run、不调模型）；`--dry-run` 允许跳过并在输出与 `manifest.gate_check.status=skipped_dry_run` 中注明；通过时记录 `gate_check`（`status=passed`、`decision_file`/`decision_sha`/`decision_id`）入 manifest。

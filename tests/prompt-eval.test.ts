@@ -199,6 +199,32 @@ afterAll(() => {
   if (base) rmSync(base, { recursive: true, force: true });
 });
 
+function gateReview(overrides: Record<string, unknown> = {}) {
+  return {
+    before_critique: "test before critique: missing counterexample",
+    after_critique: "test after critique: verified evidence",
+    reviewer: "dabo-verifier",
+    p0_p1_fixed: [],
+    p2_disposition: ["documented limitation"],
+    evidence_refs: ["manifest.example.json"],
+    score: 3,
+    ...overrides,
+  };
+}
+
+function validDecisionDoc(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "decision.test-0001",
+    ...overrides,
+    gate_reviews: {
+      gate_a_design_self_validation: gateReview(),
+      gate_b_test_coverage_review: gateReview(),
+      gate_c_design_impl_review_score: gateReview(),
+      ...((overrides.gate_reviews as Record<string, unknown>) || {}),
+    },
+  };
+}
+
 function makeConfig(name: string, patch: (cfg: any) => void = () => {}) {
   const cfg = JSON.parse(readFileSync(repoConfigPath, "utf8"));
   cfg.paths = {
@@ -209,10 +235,15 @@ function makeConfig(name: string, patch: (cfg: any) => void = () => {}) {
   cfg.placebo = { ...cfg.placebo, text_file: placeboPath };
   if (cfg.blind_pack) cfg.blind_pack = { ...cfg.blind_pack, rubric_file: join(pilotDir, "rubric.md") };
   cfg.repeats = 1;
+  // 测试配置显式提供一份有效 decision（非 dry-run 前置 gate-check 需要；等价于用户显式配置 gates.decision_file，
+  // 仓库默认 pilot.config.json 的 gates.decision_file 为 null）；需要测门禁的用例在 patch 中覆盖/删除。
+  const decisionPath = join(base, `decision-${name}.json`);
+  writeFileSync(decisionPath, JSON.stringify(validDecisionDoc({ id: `decision.${name}` }), null, 2));
+  cfg.gates = { ...(cfg.gates || {}), decision_file: decisionPath };
   patch(cfg);
   const path = join(base, `config-${name}.json`);
   writeFileSync(path, JSON.stringify(cfg, null, 2));
-  return { path, cfg, runsDir: cfg.paths.runs_dir };
+  return { path, cfg, runsDir: cfg.paths.runs_dir, decisionPath };
 }
 
 function runPilot(configPath: string, extraArgs: string[] = [], extraEnv: Record<string, string> = {}) {
@@ -503,6 +534,8 @@ describe("prompt-eval pilot runner", () => {
   test("失败/错误/超时保留独立证据，不重试、不覆盖已有 run", () => {
     const runsDir = join(base, "runs-failures");
     const logFile = join(base, "stub-failures.log");
+    const failureDecisionPath = join(base, "decision-failures.json");
+    writeFileSync(failureDecisionPath, JSON.stringify(validDecisionDoc({ id: "decision.failures" }), null, 2));
     const makeCfg = (name: string, mode: string, timeoutMs = 10000) => {
       const cfg = JSON.parse(readFileSync(repoConfigPath, "utf8"));
       cfg.paths = { registry: registryPath, fixtures_dir: fixturesDir, runs_dir: runsDir };
@@ -512,6 +545,7 @@ describe("prompt-eval pilot runner", () => {
       cfg.arms = { baseline: { type: "task_only" } };
       cfg.arm_order = ["baseline"];
       cfg.timeout_ms = timeoutMs;
+      cfg.gates = { ...(cfg.gates || {}), decision_file: failureDecisionPath };
       cfg.opencode.env = { ...cfg.opencode.env, STUB_MODE: mode, STUB_LOG: logFile, STUB_SESSION: "ses_fail_test" };
       const p = join(base, `config-${name}.json`);
       writeFileSync(p, JSON.stringify(cfg, null, 2));
@@ -1303,6 +1337,174 @@ describe("prompt-eval pilot runner", () => {
     }
   });
 
+  test("gate 门禁接入：非 dry-run 缺 decision/无效 gate 拒绝、有效通过、dry-run 跳过并注明", () => {
+    const minimal = (cfg: any) => {
+      cfg.fixtures = cfg.fixtures.filter((f: any) => f.id === "csv-parse");
+      cfg.arm_order = ["baseline"];
+      cfg.repeats = 1;
+      cfg.order = { mode: "sequential", seed: null };
+    };
+    const withStub = (name: string, mode = "pass") => {
+      const logFile = join(base, `stub-${name}.log`);
+      const cfg = makeConfig(name, (c) => {
+        minimal(c);
+        c.opencode.bin = join(fakeBin, "opencode");
+        c.opencode.env = {
+          ...c.opencode.env,
+          STUB_MODE: mode,
+          STUB_LOG: logFile,
+          STUB_SESSION: `ses_${name}`,
+        };
+      });
+      return { ...cfg, logFile };
+    };
+
+    // 1) 缺 decision（配置无 gates）：非 dry-run 拒绝，不写 run、不调模型
+    const missing = makeConfig("gate-missing", (cfg) => {
+      minimal(cfg);
+      delete cfg.gates;
+      cfg.opencode.bin = join(fakeBin, "opencode");
+      cfg.opencode.env = { ...cfg.opencode.env, STUB_MODE: "pass", STUB_LOG: join(base, "stub-gate-missing.log") };
+    });
+    const missingRes = runPilot(missing.path);
+    expect(missingRes.status).not.toBe(0);
+    expect(String(missingRes.stderr)).toContain("gate-check");
+    expect(String(missingRes.stderr)).toContain("--decision");
+    expect(String(missingRes.stderr)).toContain("gates.decision_file");
+    expect(String(missingRes.stderr)).toContain("gate_reviews");
+    expect(existsSync(missing.runsDir)).toBe(false);
+    expect(readStubLog(join(base, "stub-gate-missing.log")).length).toBe(0);
+
+    // 1b) 默认配置形态 gates.decision_file=null：非 dry-run 同样拒绝，不能隐式回退 decision.example.json
+    const defaultNull = makeConfig("gate-default-null", (cfg) => {
+      minimal(cfg);
+      cfg.gates = { ...(cfg.gates || {}), decision_file: null };
+      cfg.opencode.bin = join(fakeBin, "opencode");
+      cfg.opencode.env = {
+        ...cfg.opencode.env,
+        STUB_MODE: "pass",
+        STUB_LOG: join(base, "stub-gate-default-null.log"),
+      };
+    });
+    const defaultNullRes = runPilot(defaultNull.path);
+    expect(defaultNullRes.status).not.toBe(0);
+    expect(String(defaultNullRes.stderr)).toContain("gate-check");
+    expect(String(defaultNullRes.stderr)).toContain("--decision");
+    expect(String(defaultNullRes.stderr)).toContain("gates.decision_file");
+    expect(existsSync(defaultNull.runsDir)).toBe(false);
+    expect(readStubLog(join(base, "stub-gate-default-null.log")).length).toBe(0);
+
+    // 2) 无效 gate_reviews：非 dry-run 拒绝（CLI 与 config 两种来源）
+    const invalidDoc = validDecisionDoc({ id: "decision.invalid" }) as any;
+    invalidDoc.gate_reviews.gate_b_test_coverage_review.before_critique = " ";
+    invalidDoc.gate_reviews.gate_c_design_impl_review_score.evidence_refs = [];
+    const invalidPath = join(base, "decision-invalid.json");
+    writeFileSync(invalidPath, JSON.stringify(invalidDoc, null, 2));
+
+    const invalidCfg = makeConfig("gate-invalid", (cfg) => {
+      minimal(cfg);
+      cfg.gates = { ...(cfg.gates || {}), decision_file: invalidPath };
+      cfg.opencode.bin = join(fakeBin, "opencode");
+      cfg.opencode.env = { ...cfg.opencode.env, STUB_MODE: "pass", STUB_LOG: join(base, "stub-gate-invalid.log") };
+    });
+    const invalidRes = runPilot(invalidCfg.path);
+    expect(invalidRes.status).not.toBe(0);
+    expect(String(invalidRes.stderr)).toContain("gate-check FAIL");
+    expect(String(invalidRes.stderr)).toContain("before_critique");
+    expect(String(invalidRes.stderr)).toContain("evidence_refs");
+    expect(existsSync(invalidCfg.runsDir)).toBe(false);
+    expect(readStubLog(join(base, "stub-gate-invalid.log")).length).toBe(0);
+
+    // 3) decision 文件缺失：清晰报错并拒绝
+    const missingFileCfg = makeConfig("gate-missing-file", (cfg) => {
+      minimal(cfg);
+      cfg.gates = { decision_file: join(base, "no-such-decision.json") };
+      cfg.opencode.bin = join(fakeBin, "opencode");
+      cfg.opencode.env = { ...cfg.opencode.env, STUB_MODE: "pass", STUB_LOG: join(base, "stub-gate-missing-file.log") };
+    });
+    const missingFileRes = runPilot(missingFileCfg.path);
+    expect(missingFileRes.status).not.toBe(0);
+    expect(String(missingFileRes.stderr)).toContain("gate-check ERROR");
+    expect(String(missingFileRes.stderr)).toContain("no-such-decision.json");
+    expect(existsSync(missingFileCfg.runsDir)).toBe(false);
+
+    // 4) 有效 decision：配置相对路径按 config 所在目录解析；通过并写 manifest.gate_check
+    mkdirSync(join(base, "decisions"), { recursive: true });
+    const relativeDecisionPath = join(base, "decisions", "valid.json");
+    writeFileSync(relativeDecisionPath, JSON.stringify(validDecisionDoc({ id: "decision.relative" }), null, 2));
+    const valid = withStub("gate-valid");
+    valid.cfg.gates = { ...(valid.cfg.gates || {}), decision_file: "decisions/valid.json" };
+    writeFileSync(valid.path, JSON.stringify(valid.cfg, null, 2));
+    const validRes = runPilot(valid.path);
+    expect(validRes.status).toBe(0);
+    const validRuns = readRuns(valid.runsDir);
+    expect(validRuns.length).toBe(1);
+    expect(validRuns[0].manifest.status).toBe("pass");
+    expect(validRuns[0].manifest.gate_check.status).toBe("passed");
+    expect(validRuns[0].manifest.gate_check.required).toBe(true);
+    expect(validRuns[0].manifest.gate_check.decision_file).toBe(relativeDecisionPath);
+    expect(validRuns[0].manifest.gate_check.decision_id).toBe("decision.relative");
+    expect(validRuns[0].manifest.gate_check.decision_sha).toBe(sha256(readFileSync(relativeDecisionPath, "utf8")));
+    expect(readStubLog(valid.logFile).length).toBe(1);
+
+    // 5) --decision CLI 覆盖配置：配置无效 + CLI 有效 → 通过；配置有效 + CLI 无效 → 拒绝
+    const cliOverride = withStub("gate-cli-override");
+    cliOverride.cfg.gates = { ...(cliOverride.cfg.gates || {}), decision_file: invalidPath };
+    writeFileSync(cliOverride.path, JSON.stringify(cliOverride.cfg, null, 2));
+    const cliOverrideRes = runPilot(cliOverride.path, ["--decision", relativeDecisionPath]);
+    expect(cliOverrideRes.status).toBe(0);
+    expect(readRuns(cliOverride.runsDir)[0].manifest.gate_check.status).toBe("passed");
+
+    const cliBad = withStub("gate-cli-bad");
+    cliBad.cfg.gates = { ...(cliBad.cfg.gates || {}), decision_file: relativeDecisionPath };
+    writeFileSync(cliBad.path, JSON.stringify(cliBad.cfg, null, 2));
+    const cliBadRes = runPilot(cliBad.path, ["--decision", invalidPath]);
+    expect(cliBadRes.status).not.toBe(0);
+    expect(String(cliBadRes.stderr)).toContain("gate-check FAIL");
+    expect(existsSync(cliBad.runsDir)).toBe(false);
+    expect(readStubLog(cliBad.logFile).length).toBe(0);
+
+    // 5b) 默认 null + 显式 --decision 有效 → 通过（显式提供 decision 的合法路径）
+    const defaultNullCli = withStub("gate-default-null-cli");
+    defaultNullCli.cfg.gates = { ...(defaultNullCli.cfg.gates || {}), decision_file: null };
+    writeFileSync(defaultNullCli.path, JSON.stringify(defaultNullCli.cfg, null, 2));
+    const defaultNullCliRes = runPilot(defaultNullCli.path, ["--decision", relativeDecisionPath]);
+    expect(defaultNullCliRes.status).toBe(0);
+    const defaultNullCliRuns = readRuns(defaultNullCli.runsDir);
+    expect(defaultNullCliRuns.length).toBe(1);
+    expect(defaultNullCliRuns[0].manifest.gate_check.status).toBe("passed");
+    expect(defaultNullCliRuns[0].manifest.gate_check.decision_file).toBe(relativeDecisionPath);
+    expect(readStubLog(defaultNullCli.logFile).length).toBe(1);
+
+    // 6) dry-run：缺 decision / 无效 decision 均允许跳过，输出与 manifest 注明 skipped_dry_run
+    const dryMissing = makeConfig("gate-dry-missing", (cfg) => {
+      minimal(cfg);
+      delete cfg.gates;
+    });
+    const dryMissingRes = runPilot(dryMissing.path, ["--dry-run"]);
+    expect(dryMissingRes.status).toBe(0);
+    expect(`${dryMissingRes.stdout}${dryMissingRes.stderr}`).toContain("gate-check");
+    expect(`${dryMissingRes.stdout}${dryMissingRes.stderr}`).toContain("skipped_dry_run");
+    const dryMissingRuns = readRuns(dryMissing.runsDir);
+    expect(dryMissingRuns.length).toBe(1);
+    expect(dryMissingRuns[0].manifest.status).toBe("dry_run");
+    expect(dryMissingRuns[0].manifest.gate_check.status).toBe("skipped_dry_run");
+    expect(dryMissingRuns[0].manifest.gate_check.required).toBe(false);
+    expect(dryMissingRuns[0].manifest.gate_check.decision_file).toBeNull();
+
+    const dryInvalid = makeConfig("gate-dry-invalid", (cfg) => {
+      minimal(cfg);
+      cfg.gates = { decision_file: invalidPath };
+    });
+    const dryInvalidRes = runPilot(dryInvalid.path, ["--dry-run"]);
+    expect(dryInvalidRes.status).toBe(0);
+    const dryInvalidRuns = readRuns(dryInvalid.runsDir);
+    expect(dryInvalidRuns.length).toBe(1);
+    expect(dryInvalidRuns[0].manifest.status).toBe("dry_run");
+    expect(dryInvalidRuns[0].manifest.gate_check.status).toBe("skipped_dry_run");
+    expect(dryInvalidRuns[0].manifest.gate_check.decision_file).toBe(invalidPath);
+  });
+
   test("模板与样例字段齐全", () => {
     const manifestExample = JSON.parse(readFileSync(join(pilotDir, "manifest.example.json"), "utf8"));
     for (const k of requiredManifestKeys) expect(Object.prototype.hasOwnProperty.call(manifestExample, k)).toBe(true);
@@ -1326,5 +1528,11 @@ describe("prompt-eval pilot runner", () => {
     const rubric = readFileSync(join(pilotDir, "rubric.md"), "utf8");
     expect(rubric).toContain("盲评");
     expect(rubric).toContain("主指标");
+
+    const pilotCfg = JSON.parse(readFileSync(repoConfigPath, "utf8"));
+    expect(pilotCfg.gates.decision_file).toBeNull();
+    expect(typeof pilotCfg.gates.notes).toBe("string");
+    expect(pilotCfg.gates.notes).toContain("--decision");
+    expect(pilotCfg.gates.notes).toContain("decision_file=null");
   });
 });

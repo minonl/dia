@@ -3,6 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { validateGateReviews } from "../experiments/prompt-eval/gate-check.ts";
 
 const script = join(import.meta.dir, "..", "experiments", "prompt-eval", "gate-check.ts");
 
@@ -67,5 +68,18 @@ describe("prompt-eval gate-check", () => {
     const r = run(p);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("gate_reviews");
+  });
+  test("导出 validateGateReviews 供复用（import 不触发 CLI 退出）", () => {
+    expect(validateGateReviews(doc())).toEqual([]);
+    expect(validateGateReviews({})).toContain("缺少 gate_reviews 对象");
+    const partial = validateGateReviews({
+      gate_reviews: {
+        gate_a_design_self_validation: gate({ reviewer: "" }),
+        gate_b_test_coverage_review: gate(),
+      },
+    });
+    expect(partial.some((e) => e.includes("gate_a_design_self_validation.reviewer"))).toBe(true);
+    expect(partial.some((e) => e.includes("gate_c_design_impl_review_score: 缺失"))).toBe(true);
+    expect(validateGateReviews(null)).toEqual(["decision 顶层必须为 JSON 对象"]);
   });
 });

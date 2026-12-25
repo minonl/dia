@@ -38,6 +38,14 @@
   "plan_index": 0,
   "plan_size": 24,
   "placebo": null,
+  "gate_check": {
+    "status": "passed",
+    "required": true,
+    "decision_file": "experiments/prompt-eval/decision.example.json",
+    "decision_sha": "0000000000000000000000000000000000000000000000000000000000000000",
+    "decision_id": "decision.example-0001",
+    "note": "gate-check OK: 3 gates before/after critiques + evidence present"
+  },
   "isolation": {
     "tmp_dir": "<os.tmpdir()>/pe-XXXXXX",
     "work_dir": "<os.tmpdir()>/pe-XXXXXX/work",

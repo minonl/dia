@@ -3,17 +3,19 @@
  * 校验 decision/记录是否包含三道门的「前后批评」闭环。
  * 用法: bun experiments/prompt-eval/gate-check.ts --decision <decision.json>
  * 退出码 0=通过，1=不通过；不 hardcode 评分阈值（只检查必填字段/证据）。
+ *
+ * 校验函数同时导出供 run-pilot.ts 等复用（非 dry-run 前置强制检查）。
  */
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-const GATES = [
+export const GATES = [
   "gate_a_design_self_validation",
   "gate_b_test_coverage_review",
   "gate_c_design_impl_review_score",
 ] as const;
 
-type Gate = {
+export type Gate = {
   before_critique?: unknown;
   after_critique?: unknown;
   reviewer?: unknown;
@@ -41,10 +43,17 @@ function stringArray(v: unknown): boolean {
   return Array.isArray(v) && v.every((x) => typeof x === "string" && x.trim().length > 0);
 }
 
-function validate(doc: Record<string, unknown>): string[] {
+/**
+ * 校验 decision 文档中的 gate_reviews 三道门。
+ * 返回空数组表示通过；否则返回逐条错误说明。
+ */
+export function validateGateReviews(doc: unknown): string[] {
+  if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
+    return ["decision 顶层必须为 JSON 对象"];
+  }
   const errs: string[] = [];
-  const gates = doc.gate_reviews;
-  if (!gates || typeof gates !== "object") {
+  const gates = (doc as Record<string, unknown>).gate_reviews;
+  if (!gates || typeof gates !== "object" || Array.isArray(gates)) {
     return ["缺少 gate_reviews 对象"];
   }
   for (const name of GATES) {
@@ -72,8 +81,8 @@ function main(): number {
   try {
     const args = parseArgs(process.argv.slice(2));
     if (!args.decision) throw new Error("用法: gate-check.ts --decision <decision.json>");
-    const doc = JSON.parse(readFileSync(resolve(args.decision), "utf8")) as Record<string, unknown>;
-    const errs = validate(doc);
+    const doc = JSON.parse(readFileSync(resolve(args.decision), "utf8")) as unknown;
+    const errs = validateGateReviews(doc);
     if (errs.length) {
       console.error(`gate-check FAIL (${errs.length}):`);
       for (const e of errs) console.error(`- ${e}`);
@@ -87,4 +96,6 @@ function main(): number {
   }
 }
 
-process.exit(main());
+if (import.meta.main) {
+  process.exit(main());
+}

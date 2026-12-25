@@ -42,6 +42,7 @@
   "rollback_trigger": "样例字段：若默认配置在主指标或护栏上出现预注册容许界之外的劣化，按预注册规则回退到上一版本默认 bundle 并保留证据。",
   "status": "draft",
   "owner": "unassigned",
+  "notes": "非 dry-run 的 run-pilot.ts 会在启动前通过 --decision 或配置 gates.decision_file 读取本类 decision 文件并强制运行 gate-check；本文件仅为结构样例（reviewer/证据均为占位），不是默认配置（pilot.config.json 的 gates.decision_file 默认为 null），不得作为默认绕过门禁的依据；正式实验请显式指定并替换为真实决策与证据。",
   "gate_reviews": {
     "gate_a_design_self_validation": {
       "before_critique": "样例：自问最可能被反驳点/缺哪个反例/失败原因 + 子 agent 批评",

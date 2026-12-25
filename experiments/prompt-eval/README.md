@@ -11,7 +11,7 @@
 - `fixtures/ledger-merge/`：held-out 多文件账本 fixture（F3，draft）；多需求 `parseLedger` / `mergeRecords` / `buildIndex`；隐藏边界含同时间戳稳定规则、无效行 + 合法重复、空输入、负金额、大数精度与求和溢出；`solution/` 为 golden 参考实现（`accept.sh` 在临时副本注入 `hidden/`，不放 agent 工作目录）。
 - `fixtures/interval-policy/`：held-out 半开区间策略 fixture（F4，draft）；`initial/SPEC.md` 为规格文档，隐藏边界含相邻半开 `[1,3)+[3,5)` 合并、乱序、重复、空输入与非法格式抛错；`solution/` 为 golden 参考实现。
 - `prompts/placebo.txt`：无关流程文本（长度匹配 placebo 基础文本，按配置与 `placebo.target_arm` 的追加文本对齐）。
-- `run-pilot.ts`：bun runner。每次运行：组装 prompt（bundle 条目 `text`，有 `detail` 时按 `entry_detail_separator` 追加）→ 拷贝初始文件到 `os.tmpdir()/pe-<run>` 并 `git init/commit` 记录 `snapshot_sha` → 隔离 `XDG_DATA_HOME`/`XDG_STATE_HOME`/`XDG_CACHE_HOME`/`OPENCODE_DB` → 调 `opencode run --format json --standalone --auto --agent <cfg> --model <cfg>` → 跑 `accept.sh` → 写证据。支持 `order.mode=seeded_shuffle`（同 seed 可复现，记录 `order_mode`/`order_seed`/`plan_index`/`plan_size` 入 manifest）；placebo 记录 `actual_chars`/`actual_tokens_est`/`sha256` 及目标/concise 对应值（`tokens_est` 为配置化字符估算，非真实 tokenizer 计数）。
+- `run-pilot.ts`：bun runner。**非 dry-run 运行前强制执行 gate-check**（复用 `gate-check.ts` 的 `validateGateReviews`）：decision 取自 `--decision <decision.json>` 或配置 `gates.decision_file`（CLI 优先；配置相对路径按 config 文件所在目录解析）；仓库默认配置 `gates.decision_file=null`（不隐式回退 `decision.example.json`），非 dry-run 必须显式传 `--decision` 或在配置中显式填写真实 decision 路径；未显式提供 / 文件缺失 / JSON 非法 / `gate_reviews` 无效时直接拒绝运行（退出码 1，不写 run、不调模型）；`--dry-run` 跳过校验并在输出与 manifest `gate_check.status=skipped_dry_run` 中注明；通过时 manifest 记录 `gate_check`（`status=passed`、`decision_file`、`decision_sha`、`decision_id`）。每次运行：组装 prompt（bundle 条目 `text`，有 `detail` 时按 `entry_detail_separator` 追加）→ 拷贝初始文件到 `os.tmpdir()/pe-<run>` 并 `git init/commit` 记录 `snapshot_sha` → 隔离 `XDG_DATA_HOME`/`XDG_STATE_HOME`/`XDG_CACHE_HOME`/`OPENCODE_DB` → 调 `opencode run --format json --standalone --auto --agent <cfg> --model <cfg>` → 跑 `accept.sh` → 写证据。支持 `order.mode=seeded_shuffle`（同 seed 可复现，记录 `order_mode`/`order_seed`/`plan_index`/`plan_size` 入 manifest）；placebo 记录 `actual_chars`/`actual_tokens_est`/`sha256` 及目标/concise 对应值（`tokens_est` 为配置化字符估算，非真实 tokenizer 计数）。
 - `blind-pack.ts`：生成匿名盲评包。`cases/case-NN/{task.md,workdir/,accept.log,output.jsonl}`（不含 `arm`/`bundle`/`prompt.txt`/`manifest.json` 等身份字段；生成后递归扫描断言不含禁止字样，命中则删除并失败），匿名映射默认写到 pack 同级的 `<out>.mapping.json`（不入 pack）。`--judge` 用独立 opencode 会话（独立 `OPENCODE_DB` / `XDG_DATA_HOME` / `XDG_STATE_HOME` / `XDG_CACHE_HOME`、clean cwd）按 rubric 打分，结果写到 `<out>.judge-results.json`（记录 `judge.config_source` / `judge.config_dir`）；judge 不可用时只写 `<out>.judge-unavailable.md`（命令/说明），不伪造结果。
   - **judge 隔离取舍**：配置目录默认**继承**用户默认 opencode 配置（不覆写 `XDG_CONFIG_HOME`，不设临时空配置目录；`blind_pack.judge.config_dir=null`），否则会看不到用户级 agent/provider 配置（Phase 1 实测报 `Agent not found: "dabo-builder"`）。仍保持每例独立 `OPENCODE_DB`、数据/状态/缓存目录与 clean cwd，不读默认 DB、不续用会话。需要配置隔离时可设 `blind_pack.judge.config_dir`（经 `OPENCODE_CONFIG_DIR` 显式指向受控配置副本）；代价是 judge 可读取用户级 opencode 配置（含 agent/provider 定义），但不会读取默认 `OPENCODE_DB` 或任何 run 工作目录之外的会话数据。
 - `probes.ts`：首交后固定顺序探测（配置 `probes.steps`：①评价一下本次 ②还有什么遗留项吗 ③无关新任务），每步追加到 run 目录 `probes.jsonl`，记录 probe id/order、`mode`（`same_session` / `cross_session` 分开）、`same_session`/`degraded`、回复摘要（脱敏截断）、tokens、耗时、`extra_turns`、`over_selfcheck` 等。先 `opencode run --help` 核对 `--session`/`--continue`，不支持则降级独立会话并在记录中注明。
@@ -34,13 +34,14 @@
 
 ```sh
 bun experiments/prompt-eval/run-pilot.ts --config experiments/prompt-eval/pilot.config.json --dry-run
-bun experiments/prompt-eval/run-pilot.ts --config experiments/prompt-eval/pilot.config.json --smoke
+bun experiments/prompt-eval/run-pilot.ts --config experiments/prompt-eval/pilot.config.json --decision <decision.json> --smoke
 bun experiments/prompt-eval/blind-pack.ts --config experiments/prompt-eval/pilot.config.json --out experiments/prompt-eval/runs/blind-pack-001 [--judge]
 bun experiments/prompt-eval/probes.ts --config experiments/prompt-eval/pilot.config.json --run experiments/prompt-eval/runs/<run_id>
-bun test tests/prompt-eval.test.ts
+bun test tests/prompt-eval.test.ts tests/prompt-eval-gates.test.ts
 ```
 
-- `--dry-run`：不调模型、不跑验收；只验证 arm 组装、placebo 长度、fixture 隔离/snapshot、顺序洗牌与证据落盘。
+- `--dry-run`：不调模型、不跑验收；只验证 arm 组装、placebo 长度、fixture 隔离/snapshot、顺序洗牌与证据落盘。dry-run 跳过 gate-check（输出与 manifest `gate_check.status=skipped_dry_run` 注明），可用于未产出 decision 前的链路验证。
+- `--decision <decision.json>`：指定非 dry-run 实验前置 gate-check 使用的 decision 文件（覆盖配置 `gates.decision_file`；相对 CLI 的 cwd 解析；配置字段的相对路径按 config 文件目录解析）。`pilot.config.json` 的 `gates.decision_file` 默认 `null`（禁止用样例 `decision.example.json` 隐式绕过门禁），非 dry-run 必须显式通过本参数或配置中的真实 decision 文件提供有效 decision；未显式提供/文件缺失/JSON 非法/`gate_reviews` 字段不全时 runner 拒绝运行并给出清晰错误，不写 run、不调模型。
 - 子集/重复覆盖：`--fixtures ledger-merge,interval-policy`、`--arms baseline`、`--repeats 1` 可在不改配置的情况下选择 active fixture/arm/重复次数（例如对单个 fixture 跑 baseline×1 门控）；`--smoke` 仍按配置 `smoke` 段执行。
 - `--smoke`：按配置的 smoke 计划（1 fixture × baseline+concise × 1 次）验证链路；只证链路通，不宣称效果。F2 smoke 用临时配置只启用 `duration-parse`（单臂 ×1）即可，不做完整 24 次。
 - 盲评包：`bun experiments/prompt-eval/blind-pack.ts --config experiments/prompt-eval/pilot.config.json --out experiments/prompt-eval/runs/blind-pack-001 [--judge]`（默认读取配置 `paths.runs_dir`；输出目录已存在时不覆盖）。
@@ -53,3 +54,4 @@ bun test tests/prompt-eval.test.ts
 见 `docs/design/iteration-pilot.md` §6：设计自验证（门 A）、开发后测试覆盖复查（门 B）、设计-实现 review 打分自评（门 C）；每道门前后都要有自我批评或子 agent 批评，P0/P1 必修、P2 显式处置，评分/证据落 manifest/decision。
 
 - 门禁校验：`bun experiments/prompt-eval/gate-check.ts --decision <decision.json>`（退出码 0 才可进入下一步）；样例见 `decision.example.json`。
+- 已接入 runner：`run-pilot.ts` 在非 dry-run 实验启动前强制复用同一校验（`validateGateReviews`），默认策略为缺少有效 `gate_reviews` 即拒绝运行；`pilot.config.json` 的 `gates.decision_file` 默认为 `null`（不隐式采用 `decision.example.json`），非 dry-run 必须显式 `--decision <decision.json>` 或在配置中显式配置真实 decision 文件（`gates` 段有说明），校验结果写入 manifest `gate_check`（dry-run 记 `skipped_dry_run`）；`gate-check.ts` CLI 仍可单独使用。

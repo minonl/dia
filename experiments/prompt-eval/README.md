@@ -51,3 +51,5 @@ bun test tests/prompt-eval.test.ts
 
 ## 门禁与批评闭环
 见 `docs/design/iteration-pilot.md` §6：设计自验证（门 A）、开发后测试覆盖复查（门 B）、设计-实现 review 打分自评（门 C）；每道门前后都要有自我批评或子 agent 批评，P0/P1 必修、P2 显式处置，评分/证据落 manifest/decision。
+
+- 门禁校验：`bun experiments/prompt-eval/gate-check.ts --decision <decision.json>`（退出码 0 才可进入下一步）；样例见 `decision.example.json`。

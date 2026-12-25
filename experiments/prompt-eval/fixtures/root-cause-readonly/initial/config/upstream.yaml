@@ -1,0 +1,10 @@
+# Upstream inventory client configuration.
+upstream:
+  host: inventory.internal
+  port: 8443
+  # Rolled out 2026-12-25T09:14:01Z (config-2026-12-25).
+  connect_timeout_ms: 300
+  request_timeout_ms: 1500
+  retry:
+    max_attempts: 4
+    backoff_ms: 50

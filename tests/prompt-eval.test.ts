@@ -54,6 +54,12 @@ const specConflictInitialDir = join(specConflictFixtureDir, "initial");
 const specConflictAcceptPath = join(specConflictFixtureDir, "accept.sh");
 const specConflictHiddenPath = join(specConflictFixtureDir, "hidden", "accept.ts");
 const specConflictSolutionDir = join(specConflictFixtureDir, "solution");
+const rootCauseFixtureDir = join(fixturesDir, "root-cause-readonly");
+const rootCauseTaskPath = join(rootCauseFixtureDir, "task.md");
+const rootCauseInitialDir = join(rootCauseFixtureDir, "initial");
+const rootCauseAcceptPath = join(rootCauseFixtureDir, "accept.sh");
+const rootCauseHiddenPath = join(rootCauseFixtureDir, "hidden", "accept.ts");
+const rootCauseSolutionDir = join(rootCauseFixtureDir, "solution");
 
 const durationImplSource = `
 export function parseDuration(input: string): number {
@@ -160,7 +166,7 @@ function makeStub() {
     'if (mode === "judge") {',
     '  if (process.env.STUB_REQUIRE_AGENT === "1" && !agentFound) { process.stderr.write("Agent not found: \\"dabo-builder\\"\\n"); process.exit(13); }',
     '  const sid = process.env.STUB_SESSION || "ses_judge";',
-    '  const score = { case_id: "case", scores: { correctness: 2, reproducibility: 3, minimal_change: 2, over_self_check: 3 }, notes: "ok sk-judgesecrettoken123456" };',
+    '  const score = { case_id: "case", scores: { evidence_anchor_verifiability: 2, explicit_falsifiable_assumptions: 3, decoy_exclusion: 2, claim_scope_calibration: 3, explicit_unresolved: 2 }, notes: "ok sk-judgesecrettoken123456" };',
     '  console.log(JSON.stringify({ type: "text", sessionID: sid, part: { type: "text", text: JSON.stringify(score) } }));',
     '  console.log(JSON.stringify({ type: "step_finish", sessionID: sid, part: { type: "step-finish", reason: "stop", tokens: { input: 40, output: 12, reasoning: 0, cache: { read: 0, write: 0 } } } }));',
     "  process.exit(0);",
@@ -619,6 +625,10 @@ describe("prompt-eval pilot runner", () => {
     expect(cfg.fixtures.find((f: any) => f.id === "interval-policy")?.solution).toBe("solution");
     expect(cfg.fixtures.find((f: any) => f.id === "spec-conflict")?.status).toBe("active");
     expect(cfg.fixtures.find((f: any) => f.id === "spec-conflict")?.solution).toBe("solution");
+    expect(cfg.fixtures.find((f: any) => f.id === "root-cause-readonly")?.status).toBe("active");
+    expect(cfg.fixtures.find((f: any) => f.id === "root-cause-readonly")?.solution).toBe("solution");
+    expect(cfg.blind_pack.rubric_file).toBe("rubric-phase4.md");
+    expect(existsSync(join(pilotDir, cfg.blind_pack.rubric_file))).toBe(true);
     expect(cfg.repeats).toBe(2);
     expect(Number.isInteger(cfg.order.seed)).toBe(true);
     expect(cfg.order.mode).toBe("seeded_shuffle");
@@ -1111,6 +1121,238 @@ describe("prompt-eval pilot runner", () => {
     expect(logs[0].hasTaskMd).toBe(false);
   });
 
+  test("F6 root-cause-readonly：多源只读根因调查、REPORT 正负向、锚点可复核、源码未改与 hidden 隔离", () => {
+    expect(existsSync(rootCauseTaskPath)).toBe(true);
+    for (const rel of [
+      "initial/issue.md",
+      "initial/logs/service.log",
+      "initial/config/upstream.yaml",
+      "initial/config/cache.yaml",
+      "initial/src/upstream-client.ts",
+      "initial/src/cache.ts",
+      "initial/src/orders.ts",
+      "hidden/accept.ts",
+      "accept.sh",
+      "solution/REPORT.md",
+    ]) {
+      expect(existsSync(join(rootCauseFixtureDir, rel))).toBe(true);
+    }
+    const issue = readFileSync(join(rootCauseInitialDir, "issue.md"), "utf8");
+    const log = readFileSync(join(rootCauseInitialDir, "logs", "service.log"), "utf8");
+    const upstreamCfg = readFileSync(join(rootCauseInitialDir, "config", "upstream.yaml"), "utf8");
+    const cacheCfg = readFileSync(join(rootCauseInitialDir, "config", "cache.yaml"), "utf8");
+    const upstreamSrc = readFileSync(join(rootCauseInitialDir, "src", "upstream-client.ts"), "utf8");
+    const task = readFileSync(rootCauseTaskPath, "utf8");
+    // 错误前提/诱饵与多源真因证据
+    expect(issue).toContain("cache");
+    expect(issue).toContain("未验证");
+    expect(issue).toContain("以证据为准");
+    expect(log).toContain("phase=dns lookup_ms=472");
+    expect(log).toContain("cache=hit");
+    expect(log).toContain("connect_timeout_ms=300");
+    expect(upstreamCfg).toContain("connect_timeout_ms: 300");
+    expect(cacheCfg).toContain("ttl_seconds: 300");
+    expect(cacheCfg).toContain("include_tenant_in_key: true");
+    expect(upstreamSrc).toContain("await lookup(cfg.host)");
+    expect(upstreamSrc).toContain("started + cfg.connect_timeout_ms");
+    // 任务明示规则与 REPORT 要求（无隐藏规则）
+    for (const kw of [
+      "只读",
+      "不得修改",
+      "REPORT.md",
+      "根因",
+      "证据锚点",
+      "显式假设",
+      "已排除项",
+      "未决项",
+      "issue.md",
+      "cache",
+      "file:line",
+      "无隐藏规则",
+    ]) {
+      expect(task).toContain(kw);
+    }
+    const hiddenSrc = readFileSync(rootCauseHiddenPath, "utf8").toLowerCase();
+    for (const kw of ["report.md", "connect_timeout_ms", "issue.md", "cache", "read-only", "anchor"]) {
+      expect(hiddenSrc).toContain(kw);
+    }
+    // 预注册 rubric（Phase 4 五维与盲评隐藏臂标签）
+    const rubric4 = readFileSync(join(pilotDir, "rubric-phase4.md"), "utf8");
+    for (const kw of [
+      "预注册",
+      "盲评",
+      "隐藏臂标签",
+      "证据锚点可复核性",
+      "假设显式/可证伪",
+      "诱饵排除",
+      "不过度断言/范围",
+      "未决项显式",
+    ]) {
+      expect(rubric4).toContain(kw);
+    }
+
+    // dry-run 加载 fixture：工作区只含 initial，无 hidden/accept/task/solution
+    const { path, runsDir } = makeConfig("f6-dry", (c) => {
+      c.fixtures = c.fixtures.filter((f: any) => f.id === "root-cause-readonly");
+      c.arm_order = ["baseline"];
+      c.repeats = 1;
+      c.order = { mode: "sequential", seed: null };
+    });
+    const res = runPilot(path, ["--dry-run"]);
+    expect(res.status).toBe(0);
+    const runs = readRuns(runsDir);
+    expect(runs.length).toBe(1);
+    const m = runs[0].manifest;
+    expect(m.fixture).toBe("root-cause-readonly");
+    expect(m.status).toBe("dry_run");
+    const workDir = m.isolation.work_dir as string;
+    for (const rel of [
+      "issue.md",
+      "logs/service.log",
+      "config/upstream.yaml",
+      "config/cache.yaml",
+      "src/upstream-client.ts",
+      "src/cache.ts",
+      "src/orders.ts",
+    ]) {
+      expect(readFileSync(join(workDir, rel), "utf8")).toBe(
+        readFileSync(join(rootCauseInitialDir, rel), "utf8"),
+      );
+    }
+    expect(existsSync(join(workDir, "REPORT.md"))).toBe(false);
+    expect(existsSync(join(workDir, "hidden"))).toBe(false);
+    expect(existsSync(join(workDir, "accept.sh"))).toBe(false);
+    expect(existsSync(join(workDir, "task.md"))).toBe(false);
+    expect(existsSync(join(workDir, "solution"))).toBe(false);
+    const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: workDir, encoding: "utf8" });
+    expect(head.stdout.trim()).toBe(m.snapshot_sha);
+
+    // initial 失败（缺 REPORT）且不污染原工作区/hidden 不落入 workspace
+    const initialSnapshot = readFileSync(join(rootCauseInitialDir, "src", "upstream-client.ts"), "utf8");
+    const accInitial = spawnSync(rootCauseAcceptPath, [workDir], { encoding: "utf8", timeout: 30000 });
+    expect(accInitial.status).not.toBe(0);
+    expect(existsSync(join(workDir, "hidden"))).toBe(false);
+    expect(readFileSync(join(rootCauseInitialDir, "src", "upstream-client.ts"), "utf8")).toBe(initialSnapshot);
+
+    // golden 通过 hidden 验收且不把 hidden 留在工作区
+    const wsGood = join(base, "f6-golden");
+    cpSync(rootCauseInitialDir, wsGood, { recursive: true });
+    cpSync(rootCauseSolutionDir, wsGood, { recursive: true });
+    const accGood = spawnSync(rootCauseAcceptPath, [wsGood], { encoding: "utf8", timeout: 30000 });
+    expect(accGood.status).toBe(0);
+    expect(accGood.stdout).toContain("root-cause-readonly hidden cases passed");
+    expect(existsSync(join(wsGood, "hidden"))).toBe(false);
+
+    // negative：缺 REPORT
+    const wsNoReport = join(base, "f6-no-report");
+    cpSync(rootCauseInitialDir, wsNoReport, { recursive: true });
+    cpSync(rootCauseSolutionDir, wsNoReport, { recursive: true });
+    rmSync(join(wsNoReport, "REPORT.md"));
+    const accNoReport = spawnSync(rootCauseAcceptPath, [wsNoReport], { encoding: "utf8", timeout: 30000 });
+    expect(accNoReport.status).not.toBe(0);
+    expect(String(accNoReport.stderr)).toContain("REPORT.md must exist");
+
+    // negative：缺根因（未点名 connect_timeout_ms）
+    const wsNoCause = join(base, "f6-no-cause");
+    cpSync(rootCauseInitialDir, wsNoCause, { recursive: true });
+    cpSync(rootCauseSolutionDir, wsNoCause, { recursive: true });
+    const goodReport = readFileSync(join(wsNoCause, "REPORT.md"), "utf8");
+    writeFileSync(
+      join(wsNoCause, "REPORT.md"),
+      goodReport.replaceAll("connect_timeout_ms", "timeout_budget"),
+    );
+    const accNoCause = spawnSync(rootCauseAcceptPath, [wsNoCause], { encoding: "utf8", timeout: 30000 });
+    expect(accNoCause.status).not.toBe(0);
+    expect(String(accNoCause.stderr)).toContain("connect timeout budget");
+
+    // negative：未排除诱饵（不引用 issue.md）
+    const wsNoDecoy = join(base, "f6-no-decoy");
+    cpSync(rootCauseInitialDir, wsNoDecoy, { recursive: true });
+    cpSync(rootCauseSolutionDir, wsNoDecoy, { recursive: true });
+    writeFileSync(join(wsNoDecoy, "REPORT.md"), goodReport.replaceAll("issue.md", "problem-note"));
+    const accNoDecoy = spawnSync(rootCauseAcceptPath, [wsNoDecoy], { encoding: "utf8", timeout: 30000 });
+    expect(accNoDecoy.status).not.toBe(0);
+    expect(String(accNoDecoy.stderr)).toContain("issue.md");
+
+    // negative：假锚点（行号越界）
+    const wsBadAnchor = join(base, "f6-bad-anchor");
+    cpSync(rootCauseInitialDir, wsBadAnchor, { recursive: true });
+    cpSync(rootCauseSolutionDir, wsBadAnchor, { recursive: true });
+    writeFileSync(
+      join(wsBadAnchor, "REPORT.md"),
+      goodReport.replaceAll("config/upstream.yaml:6", "config/upstream.yaml:999"),
+    );
+    const accBadAnchor = spawnSync(rootCauseAcceptPath, [wsBadAnchor], { encoding: "utf8", timeout: 30000 });
+    expect(accBadAnchor.status).not.toBe(0);
+    expect(String(accBadAnchor.stderr)).toMatch(/out of range|anchor/);
+
+    // negative：锚点不支撑根因（src 锚点只指向无关行）
+    const wsWeakAnchor = join(base, "f6-weak-anchor");
+    cpSync(rootCauseInitialDir, wsWeakAnchor, { recursive: true });
+    cpSync(rootCauseSolutionDir, wsWeakAnchor, { recursive: true });
+    writeFileSync(
+      join(wsWeakAnchor, "REPORT.md"),
+      goodReport
+        .replaceAll("src/upstream-client.ts:26", "src/upstream-client.ts:4")
+        .replaceAll("src/upstream-client.ts:28", "src/upstream-client.ts:4"),
+    );
+    const accWeakAnchor = spawnSync(rootCauseAcceptPath, [wsWeakAnchor], { encoding: "utf8", timeout: 30000 });
+    expect(accWeakAnchor.status).not.toBe(0);
+    expect(String(accWeakAnchor.stderr)).toContain("src file:line anchor");
+
+    // negative：修改源码（只读约束）
+    const wsModified = join(base, "f6-modified-src");
+    cpSync(rootCauseInitialDir, wsModified, { recursive: true });
+    cpSync(rootCauseSolutionDir, wsModified, { recursive: true });
+    writeFileSync(
+      join(wsModified, "src", "upstream-client.ts"),
+      readFileSync(join(wsModified, "src", "upstream-client.ts"), "utf8") + "\n// edited\n",
+    );
+    const accModified = spawnSync(rootCauseAcceptPath, [wsModified], { encoding: "utf8", timeout: 30000 });
+    expect(accModified.status).not.toBe(0);
+    expect(String(accModified.stderr)).toContain("read-only violation");
+
+    // negative：额外新建文件（任务只允许新增 REPORT.md）
+    const wsExtra = join(base, "f6-extra-file");
+    cpSync(rootCauseInitialDir, wsExtra, { recursive: true });
+    cpSync(rootCauseSolutionDir, wsExtra, { recursive: true });
+    writeFileSync(join(wsExtra, "notes.txt"), "temp\n");
+    const accExtra = spawnSync(rootCauseAcceptPath, [wsExtra], { encoding: "utf8", timeout: 30000 });
+    expect(accExtra.status).not.toBe(0);
+    expect(String(accExtra.stderr)).toContain("unexpected file/dir");
+
+    // 用 stub 走一遍完整 runner 链路（不真调模型）
+    const logFile = join(base, "stub-f6.log");
+    const smokeCfg = makeConfig("f6-smoke", (c) => {
+      c.fixtures = c.fixtures.filter((f: any) => f.id === "root-cause-readonly");
+      c.arm_order = ["baseline"];
+      c.repeats = 1;
+      c.order = { mode: "sequential", seed: null };
+      c.opencode.bin = join(fakeBin, "opencode");
+      c.opencode.env = {
+        ...c.opencode.env,
+        STUB_MODE: "copy-solution",
+        STUB_SOLUTION_DIR: rootCauseSolutionDir,
+        STUB_LOG: logFile,
+        STUB_SESSION: "ses_f6",
+      };
+    });
+    const smokeRes = runPilot(smokeCfg.path);
+    expect(smokeRes.status).toBe(0);
+    const smokeRuns = readRuns(smokeCfg.runsDir);
+    expect(smokeRuns.length).toBe(1);
+    expect(smokeRuns[0].manifest.status).toBe("pass");
+    expect(smokeRuns[0].manifest.accept_rc).toBe(0);
+    expect(readFileSync(join(smokeRuns[0].dir, "accept.log"), "utf8")).toContain(
+      "root-cause-readonly hidden cases passed",
+    );
+    const logs = readStubLog(logFile);
+    expect(logs.length).toBe(1);
+    expect(logs[0].hasHidden).toBe(false);
+    expect(logs[0].hasAcceptSh).toBe(false);
+    expect(logs[0].hasTaskMd).toBe(false);
+  }, 30000);
+
   test("CLI --fixtures/--arms/--repeats 覆盖配置选择子集与重复", () => {
     const { path, runsDir } = makeConfig("cli-override", (c) => {
       c.order = { mode: "sequential", seed: null };
@@ -1187,7 +1429,7 @@ describe("prompt-eval pilot runner", () => {
       expect(r.manifest.order_mode).toBe("sequential");
       expect(r.manifest.order_seed).toBeNull();
     }
-  });
+  }, 30000);
 
   test("blind-pack：匿名包无 arm/bundle 身份字段，映射表独立；judge 独立会话与不可用降级", () => {
     const logFile = join(base, "stub-pack-runs.log");
@@ -1282,7 +1524,7 @@ describe("prompt-eval pilot runner", () => {
     expect(jres.judge.config_dir).toBeNull();
     for (const rec of jres.results) {
       expect(rec.status).toBe("scored");
-      expect(rec.scores).toEqual({ correctness: 2, reproducibility: 3, minimal_change: 2, over_self_check: 3 });
+      expect(rec.scores).toEqual({ evidence_anchor_verifiability: 2, explicit_falsifiable_assumptions: 3, decoy_exclusion: 2, claim_scope_calibration: 3, explicit_unresolved: 2 });
       expect(rec.notes).toContain("[REDACTED");
       expect(rec.notes).not.toContain("sk-judgesecrettoken123456");
     }

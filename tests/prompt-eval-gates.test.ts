@@ -109,4 +109,39 @@ describe("prompt-eval gate-check", () => {
       expect(existsSync(join(repoRoot, ref))).toBe(true);
     }
   });
+
+  test("仓库 decision.phase4.json 通过 gate-check、字段完整且引用仓库相对文件", () => {
+    const repoRoot = join(import.meta.dir, "..");
+    const decisionPath = join(repoRoot, "experiments", "prompt-eval", "decision.phase4.json");
+    const r = run(decisionPath);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("gate-check OK");
+    const raw = readFileSync(decisionPath, "utf8");
+    expect(raw).not.toContain("/Users/");
+    expect(raw).not.toContain("dabo-verifier");
+    const doc = JSON.parse(raw);
+    expect(validateGateReviews(doc)).toEqual([]);
+    expect(doc.id).toBeTruthy();
+    expect(doc.date).toBeTruthy();
+    expect(doc.context).toBeTruthy();
+    expect(Array.isArray(doc.options)).toBe(true);
+    expect(doc.options.length).toBeGreaterThan(0);
+    expect(doc.choice).toBe("run-phase4");
+    expect(doc.evidence).toBeTruthy();
+    expect(String(doc.dissent).length).toBeGreaterThan(0);
+    expect(String(doc.rollback_trigger).length).toBeGreaterThan(0);
+    const refs: string[] = [...doc.evidence.manifest_refs];
+    for (const g of Object.values(doc.gate_reviews) as any[]) {
+      expect(String(g.reviewer)).toMatch(/dabo-planner \+ dabo-redteam/);
+      expect(String(g.reviewer)).not.toContain("dabo-verifier");
+      for (const ref of g.evidence_refs) refs.push(ref);
+    }
+    expect(refs.length).toBeGreaterThan(0);
+    for (const ref of refs) {
+      expect(ref.startsWith("/")).toBe(false);
+      expect(existsSync(join(repoRoot, ref))).toBe(true);
+    }
+    // 预注册 rubric-phase4 存在且在引用中
+    expect(refs).toContain("experiments/prompt-eval/rubric-phase4.md");
+  });
 });

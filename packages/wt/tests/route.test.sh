@@ -9,6 +9,7 @@
 #   · 空列表**不误命中**（`grep -qx ""` 匹配空行是这类脚本的经典假阳性）
 #   · 坏 JSON 不崩、无 remote / 非 git 仓 → 信息不足（rc=2，安全侧）
 #   · worktree 路径输入 → 归主仓判定（沿用既有行为）
+#   · 组织仓输出 = h5-bot review / 禁止 owner 自合；unknown 分支字面 `direct` 不触发 shell 执行
 # 用法：bash scripts/dia wt-route.test.sh   （退出码 0 = 全绿）
 set -uo pipefail
 
@@ -22,7 +23,9 @@ ok(){ echo "  ✓ $1"; PASS=$((PASS+1)); }
 bad(){ echo "  ✗ $1"; FAIL=$((FAIL+1)); }
 out(){ sed 's/^/     | /' "$TD/out.txt"; }
 run(){ env -u DIA_WT_ROUTE_CONFIG bash "$WT" route "$@" >"$TD/out.txt" 2>&1; echo $?; }
+run_split(){ env -u DIA_WT_ROUTE_CONFIG bash "$WT" route "$@" >"$TD/out.txt" 2>"$TD/err.txt"; echo $?; }
 see(){ grep -q "$1" "$TD/out.txt"; }
+see_f(){ grep -qF -- "$1" "$TD/out.txt"; }
 setcfg(){ printf '%s\n' "$2" > "$1"; }
 CFG="$DIA_WT_DATA_ROOT/route.json"
 BASE="$PERSONAL_AGENT_DIR/config/yan-route.json"
@@ -109,10 +112,13 @@ see "teamrepo" && ok "报出主仓名" || { bad "未报主仓名"; out; }
 
 echo "== 12. 非 git 目录 ⇒ 信息不足（rc=2，按组织仓新通道处理）=="
 mkdir -p "$TD/plain"
-[ "$(run "$TD/plain")" = 2 ] && ok "退出码 2" || { bad "应 2"; out; }
+RC="$(run_split "$TD/plain")"
+[ "$RC" = 2 ] && ok "退出码 2" || { bad "应 2"; out; }
 see "不是 git 仓" && ok "给出理由" || { bad "缺理由"; out; }
 see "h5-bot review" && ok "信息不足也提示 h5-bot review" || { bad "缺 h5-bot review"; out; }
 see "禁止 owner 自合" && ok "信息不足也提示禁止 owner 自合" || { bad "缺禁止自合"; out; }
+see_f '`direct` 现表示' && ok "反引号包住的 direct 原样输出（未被 shell 执行）" || { bad "缺字面 direct"; out; }
+! grep -qE '未找到命令|direct:' "$TD/err.txt" && ok "stderr 无反引号命令执行噪音" || { bad "stderr 有噪音"; sed 's/^/     > /' "$TD/err.txt"; }
 
 echo
 echo "── PASS $PASS · FAIL $FAIL ──"

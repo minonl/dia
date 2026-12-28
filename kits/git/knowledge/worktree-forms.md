@@ -4,7 +4,7 @@ kind: workflow
 topic: worktree 目录形式
 title: 流程：worktree 目录形式选型（平级 vs 仓库内隐藏目录）
 intents: [worktree, 目录形式, 平级]
-updated: 2026-11-09
+updated: 2026-12-28
 ---
 > 来源：yan-agent `core/knowledge/workflows/worktree-forms.md`（2026-11-09 迁入 kit/git）。判据仍在 persona 的 `rules/worktree.md`（R20/R21/R43/R66）。
 
@@ -24,7 +24,7 @@ updated: 2026-11-09
 `dia wt` form   <repo>                  # 看选型结论（不创建）
 `dia wt` create <repo> <feature>        # 建 worktree（自动选形式 + 隔离校验 + 依赖提示/--install）
 `dia wt` list   <repo>                  # 列出（标注平级/隐藏）
-`dia wt` route  <repo>                  # ★ 开工前必查：合并通道（个人仓 owner 自合 / 团队仓 LGTM+bot；一律走 MR）
+`dia wt` route  <repo>                  # ★ 开工前必查：合并通道（个人仓 owner 自合 / 组织仓禁止 owner 自合：h5-bot review（reviewer=h5-bot / @h5-bot review → lgtm → 作者整行 @h5-bot mergeme）或人工 LGTM + @bot mergeme；一律走 MR）
 `dia wt` check  [<repo>...] [--all]     # ★ node_modules 软链体检（R20 闸口；0 干净 / 1 违规）
 `dia wt` clean  <repo> <feature>        # R25 清理（要求工作区干净 + **非**软链 node_modules）
 ```
@@ -40,10 +40,11 @@ updated: 2026-11-09
 
 | # | 条件 | 结论 |
 |---|---|---|
-| ① | 本地配置 `mr` 名单命中 | **MR + LGTM/bot**（团队仓，显式否决优先） |
+| ① | 本地配置 `mr` 名单命中 | **MR + h5-bot review**（组织仓，显式否决优先；禁止 owner 自合） |
 | ② | `remote.origin` 命名空间 ∈ `my_namespaces` | **MR + owner 自合**（个人仓；pipeline 绿即可合，无需 LGTM） |
-| ③ | 其余 / 信息不足 | **MR + LGTM/bot**（安全侧兜底） |
+| ③ | 其余 / 信息不足 | **MR + h5-bot review**（组织仓，安全侧兜底；禁止 owner 自合） |
 
+> **2026-12-28 起组织/团队仓禁止 owner 自合**：走 MR + h5-bot review（`reviewer=h5-bot` / `@h5-bot review` → lgtm → 作者整行 `@h5-bot mergeme`；h5-bot 未覆盖或不可用 → 人工 LGTM + `@bot mergeme`）。
 > **2026-11-05 起没有「直推 main」这一档**：`route.json` 的 `direct` 名单作废，所有仓都走 MR（R1.7）。
 
 **配置**（三键取**并集**：本地只能增不能删；要删就删基线里的条目）：
@@ -56,7 +57,7 @@ $PERSONAL_AGENT_DIR/config/yan-route.json    个人仓基线（跨设备可版�
 ```
 
 ⚠️ **`my_namespaces` 缺失时绝不瞎猜**（不拿 git author 的 email 前缀自动当命名空间）——只输出「推测 + 如何确认（`glab auth status`）」，由人写进配置。
-回归测试：`bash `dia wt`-route.test.sh`（26 断言，含"无配置时不放行""空列表不误命中""软链配置生效""个人仓+本地并集"）。
+回归测试：`bash packages/wt/tests/route.test.sh`（含"无配置时不放行""空列表不误命中""软链配置生效""个人仓+本地并集""组织仓 h5-bot review / 禁止 owner 自合""unknown 分支字面 `direct` 不触发 shell"）。
 
 **为什么脚本化**（2026-10-12 事故）：选型此前**靠人判断** → agent 在 yan-agent 上**忘了建 worktree**、
 直接在 main 工作区提交，并用 `git add -A` 扫走并行会话的在制改动（R43 记录了该事故）。

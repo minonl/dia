@@ -4,7 +4,15 @@
 
 ## Unreleased
 
-（暂无）
+### feat(wt): route 组织仓输出改为 h5-bot review（禁止 owner 自合）
+
+- 组织/团队仓（verdict=mr）输出改为 MR + h5-bot review：`reviewer=h5-bot` / `@h5-bot review` → lgtm →
+  作者整行 `@h5-bot mergeme`；h5-bot 未覆盖或不可用 → 人工 LGTM + `@bot mergeme`；**禁止 owner 自合**（2026-12-28）；
+  个人仓 owner 自合与退出码 0/1/2 保持不变
+- 信息不足（unknown）分支同步提示新通道；修复该分支 unquoted heredoc 中 `` `direct` `` 被 shell 执行
+  （stderr 噪音 + 文本缺字），回归断言覆盖字面 `direct` 与 stderr 无噪音
+- 同步 usage / tab 帮助 / `docs/guide/wt.md`（重新生成 `guide.gen.ts`）/ `docs/worktree.md` /
+  `kits/git/knowledge/worktree-forms.md`；`route.test.sh` 新增 h5-bot / 禁止自合 / 反引号回归断言
 
 ## 0.9.2 — 2026-12-28
 

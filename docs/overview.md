@@ -156,5 +156,5 @@ git log --all -S"<token>" --oneline        # 历史残留检查（应为空才�
 | `0.1.8` | pre-push 私有词表（#261） | **`latest`** |
 
 - 当前树脱敏：品牌 / 内网域名 / 仓库组 / 项目名 / 家目录 → 通用占位；
-- pre-push 新增私有词表（`$DIA_SENSITIVE_FILE`，默认 `~/.config/dia/sensitive.txt`，**不入仓**），任何文件类型命中即阻断；
+- pre-push 新增私有词表（`$DIA_SENSITIVE_FILE`，默认 `~/.config/dia/sensitive.txt`，**不入仓**），任何文件类型命中即阻断（0.9.x 起按基线树是否已存在分级：既有标识仅告警、新引入仍阻断，见 `docs/worktree.md`）；
 - 残留：Git 历史 7 个提交仍含旧标识；npm `0.1.0–0.1.5` 只能 deprecate。

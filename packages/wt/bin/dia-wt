@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 守卫模板版本：改了 wt_guard_body 就 +1（doctor 用它检测已 adopt 仓的钩子副本是否过期）
-DIA_WT_GUARD_VERSION=4
+DIA_WT_GUARD_VERSION=5
 # ============================================================================
 # dia wt —— worktree 目录形式选型 + 创建（**唯一实现**，2026-10-12）
 #
@@ -1460,7 +1460,7 @@ wt_default_branch() {
 wt_guard_body() {
   cat <<'HOOKBODY'
 set -uo pipefail
-# dia-wt guard-version: 4
+# dia-wt guard-version: 5
 # 钩子名：生成的钩子用 basename $0；`dia wt guard` 用环境变量指定
 name="${DIA_WT_HOOK_NAME:-$(basename "$0")}"
 top="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
@@ -1522,6 +1522,9 @@ prot="${prot//  / }"
 # 判定顺序**固定**，不得调换（2026-11-11 两遍法）：
 #   ① 凭证：私钥 BEGIN … PRIVATE KEY / AKIA[0-9A-Z]{16} / ghp_… / github_pat_…
 #      → 任何文件类型（含 .md）一律阻断，文档降级不豁免凭证。
+#   ①b 私有词表（$DIA_SENSITIVE_FILE，大小写不敏感子串）：token 在**基线树已存在** → 仅告警
+#      （既有标识：内部仓名/内部域名等，编辑既有行或新增引用不该被拦）；基线树不存在 → 阻断
+#      （本次新引入的 token，公开仓防复发主路径）。
 #   ② 敏感目录 ~/.ssh/.aws/.gnupg/.kube/.docker/.config/gcloud/.npmrc/.pypirc/
 #      .git-credentials/.env → 一律阻断，.md 同样不豁免。
 #   ③ 其余绝对 home 路径 → 文档（.md/.markdown/.mdx）只告警，其它文件阻断。
@@ -1547,7 +1550,7 @@ prot="${prot//  / }"
 #   · 输出协议：阻断与告警**只写 stderr**，stdout 必须保持空白（pre-push 的 stdout
 #     属于 git 客户端协议，任何 echo 都可能打断握手）。告警/阻断各最多 5 条 + 省略提示。
 wt_guard_scan() {
-wt_ls="$1"; wt_rs="$2"; wt_range=""; wt_base=""
+wt_ls="$1"; wt_rs="$2"; wt_range=""; wt_base=""; wt_base_def=""; wt_scan_base=""
 # 扫描范围 = 「本次推送真正新增的内容」（#282）。两个候选基线，取**更近**的那个：
 #   A 与默认分支的 merge-base：修掉 rebase / force-push 把 main 已有历史当新增扫的误报；
 #   B 与被推送远端 ref 的 merge-base：增量 fast-forward 推送、推到非默认分支（release/共享特性分支）
@@ -1600,35 +1603,72 @@ else
     wt_range="$(git hash-object -t tree /dev/null)..$wt_ls"
   fi
 fi
+# 「基线树已存在」判定用默认分支的 merge-base（不是推送 range 的基线）：
+#   range 基线可能是 feature 分支已推送的旧提交（#282 增量推送），拿它判会把「分支自有提交里的
+#   token」误当既有标识；只有**默认分支（mainline）**已有该 token 才算「内部仓既有标识」。
+wt_scan_base="$wt_base_def"
 # 临时文件：优先 TMPDIR（macOS 每个用户独立），失败退回 .git 目录（必然可写）
+# ⚠️ 临时文件里含词表 token 明文（wt_words_eff）→ 收紧 umask 到 077（Linux /tmp 下默认 0644 可被同机其他用户读），
+#    并挂 EXIT trap 清理（信号中断不留残骸）。
+wt_old_umask="$(umask)"
+umask 077
 wt_seq=$(( ${wt_seq:-0} + 1 ))
 wt_docs="${TMPDIR:-/tmp}/dia-wt-scan.$$.$wt_seq.docs"
 if ! : 2>/dev/null > "$wt_docs"; then
   mkdir -p "$common/dia" 2>/dev/null || true
   wt_docs="$common/dia/scan.$$.$wt_seq.docs"
-  : 2>/dev/null > "$wt_docs" || { echo "[dia-wt] 提示：无法创建扫描临时文件，本次跳过敏感扫描" >&2; return 0; }
+  : 2>/dev/null > "$wt_docs" || { echo "[dia-wt] 提示：无法创建扫描临时文件，本次跳过敏感扫描" >&2; umask "$wt_old_umask" 2>/dev/null || true; return 0; }
 fi
-wt_blk="$wt_docs.blocked"; wt_warn="$wt_docs.warn"
-: 2>/dev/null > "$wt_blk"; : 2>/dev/null > "$wt_warn"
+wt_blk="$wt_docs.blocked"; wt_warn="$wt_docs.warn"; wt_wlwarn="$wt_docs.wlwarn"; wt_words_eff="$wt_docs.words"
+wt_scan_cleanup() {
+  rm -f "$wt_docs" "$wt_blk" "$wt_warn" "$wt_wlwarn" "$wt_words_eff" 2>/dev/null || true
+  umask "$wt_old_umask" 2>/dev/null || true
+}
+trap 'wt_scan_cleanup' 0
+trap 'wt_scan_cleanup; exit 130' 1 2
+trap 'wt_scan_cleanup; exit 143' 15
+: 2>/dev/null > "$wt_blk"; : 2>/dev/null > "$wt_warn"; : 2>/dev/null > "$wt_wlwarn"
 # 私有词表（不入仓）：一行一个 token，# 开头为注释，空行忽略；缺失=不启用。
 # 为什么放仓外：词表本身就是敏感清单，提交进公开仓等于二次泄漏。
 wt_words="${DIA_SENSITIVE_FILE:-$HOME/.config/dia/sensitive.txt}"
 [ -r "$wt_words" ] || wt_words="/dev/null"
+# 逐 token 预判「基线树是否已存在」（2026-12-28：修「编辑既有行被词表硬拦」的僵化）：
+#   - 基线已存在该 token（内部仓名/内部域名在内部仓里满地都是）→ 仅告警，不阻断；
+#   - 基线不存在 → 阻断（本次新引入的 token；公开仓防复发主路径不变）。
+#   基线不可解析（空树兜底）→ 一律按「不存在」处理（fail-closed，宁可多拦）。
+: 2>/dev/null > "$wt_words_eff"
+wt_base_ok=0
+if [ -n "$wt_scan_base" ] && git cat-file -e "$wt_scan_base^{commit}" 2>/dev/null; then wt_base_ok=1; fi
+if [ -r "$wt_words" ]; then
+  while IFS= read -r wt_line || [ -n "$wt_line" ]; do
+    # ⚠️ trim 用 POSIX 字符类 [[:blank]]：BSD sed（macOS）不支持 `[ \t]`（会把字面 t 也当空白剥掉 →
+    #    token 首尾的 t 被截断 → 基线子串误匹配 → 新 token 被误降级，P0 回归）
+    wt_tok="$(printf '%s' "$wt_line" | tr -d '\r' | sed 's/^[[:blank:]]*//; s/[[:blank:]]*$//')"
+    case "$wt_tok" in ''|\#*) continue ;; esac
+    wt_pre=0
+    # -I（不匹配二进制）：与 diff 扫描口径对齐（二进制不扫，别拿基线二进制里的命中降级）
+    if [ "$wt_base_ok" = 1 ] && git grep -F -i -q -I -e "$wt_tok" "$wt_scan_base" -- 2>/dev/null; then wt_pre=1; fi
+    wt_low="$(printf '%s' "$wt_tok" | tr '[:upper:]' '[:lower:]')"
+    printf '%s\t%s\n' "$wt_low" "$wt_pre" >> "$wt_words_eff"
+  done < "$wt_words"
+fi
 # 第一遍：变更文件集 → 文档白名单（每行一个路径，已去 CR；不做引号/转义处理）
 # 注：NUL 转换行会让「文件名本身含换行」的路径被拆成两条（该文件退化为非文档 → 从严阻断）
 git -c core.quotePath=false diff --name-only -z "$wt_range" -- . 2>/dev/null \
   | tr '\000' '\n' \
   | awk '{ sub(/\r$/, ""); if ($0 ~ /\.(md|markdown|mdx)$/) print }' > "$wt_docs" 2>/dev/null
 # 第二遍：逐行判定（命中项落盘，避免 head -5 的 SIGPIPE 截断 awk 造成漏报）
-git -c core.quotePath=false diff -U0 "$wt_range" -- . 2>/dev/null | awk -v docs="$wt_docs" -v blk="$wt_blk" -v warnf="$wt_warn" -v words="$wt_words" '
+git -c core.quotePath=false diff -U0 "$wt_range" -- . 2>/dev/null | awk -v docs="$wt_docs" -v blk="$wt_blk" -v warnf="$wt_warn" -v wlwarn="$wt_wlwarn" -v words="$wt_words_eff" '
   BEGIN {
     while ((getline d < docs) > 0) if (d != "") isdoc[d] = 1; close(docs)
     # 私有词表：大小写不敏感的子串匹配；token 不回显（避免在终端/日志里二次泄漏）
+    # 输入行格式：<lower-token>\t<pre 0|1>（pre=1 = 基线树已存在 → 仅告警）
     nw = 0
     while ((getline w < words) > 0) {
-      sub(/\r$/, "", w); sub(/^[ \t]+/, "", w); sub(/[ \t]+$/, "", w)
-      if (w == "" || w ~ /^#/) continue
-      nw++; tok[nw] = tolower(w)
+      sub(/\r$/, "", w)
+      n = split(w, wf, "\t")
+      if (n < 1 || wf[1] == "") continue
+      nw++; tok[nw] = tolower(wf[1]); pre[nw] = (n >= 2 ? wf[2] : "0")
     }
     close(words)
   }
@@ -1652,11 +1692,20 @@ git -c core.quotePath=false diff -U0 "$wt_range" -- . 2>/dev/null | awk -v docs=
     line = $0
     # ① 凭证类：永远阻断（私钥 / AK 风格 key / gh token），文档不豁免
     if (line ~ /-----BEGIN [A-Z ]*PRIVATE KEY-----/ || line ~ /AKIA[0-9A-Z]{16}/ || line ~ /ghp_[A-Za-z0-9]{20,}/ || line ~ /github_pat_[A-Za-z0-9_]{20,}/) { print NR": "line > blk; next }
-    # ①b 私有词表：任何文件类型都阻断（内部品牌/域名/项目名正是从 .md 漏出去的）
+    # ①b 私有词表：基线已存在 → 仅告警（既有标识）；基线不存在 → 阻断（新引入 token）
+    # 同一行命中多个 token 时**任一**新 token（pre!=1）即阻断 —— 不能被排在前面的既有 token 掩蔽
     if (nw > 0) {
-      low = tolower(line); hit = 0
-      for (i = 1; i <= nw; i++) if (index(low, tok[i]) > 0) { hit = i; break }
-      if (hit) { print NR": [private-wordlist] hit #" hit > blk; next }
+      low = tolower(line); hit = 0; hitpre = 0
+      for (i = 1; i <= nw; i++) {
+        if (index(low, tok[i]) > 0) {
+          if (pre[i] != "1") { hit = i; hitpre = 0; break }
+          if (hit == 0) { hit = i; hitpre = 1 }
+        }
+      }
+      if (hit) {
+        if (hitpre == 1) { print NR": [private-wordlist] hit #" hit > wlwarn; next }
+        print NR": [private-wordlist] hit #" hit > blk; next
+      }
     }
     # ② 绝对 home 路径：命中敏感目录 → 阻断（.md 也不豁免）；③ 其余在文档里 → 仅告警
     if (line ~ /(^|[+ "\`(=])\/(Users|home)\/[A-Za-z0-9._-]+/) {
@@ -1677,6 +1726,14 @@ if [ -s "$wt_blk" ]; then
   } >&2
   wt_rc=1
 fi
+if [ -s "$wt_wlwarn" ]; then
+  wt_nl="$(wc -l < "$wt_wlwarn" | tr -d ' ')"
+  {
+    echo "[dia-wt] 提示：私有词表命中（该标识在基线已存在 → 仅告警，不阻断；本次新引入的 token 仍阻断）："
+    head -5 "$wt_wlwarn"
+    if [ "$wt_nl" -gt 5 ]; then echo "[dia-wt] ……另有 $((wt_nl - 5)) 条已省略"; fi
+  } >&2
+fi
 if [ -s "$wt_warn" ]; then
   wt_nw="$(wc -l < "$wt_warn" | tr -d ' ')"
   {
@@ -1685,7 +1742,7 @@ if [ -s "$wt_warn" ]; then
     if [ "$wt_nw" -gt 5 ]; then echo "[dia-wt] ……另有 $((wt_nw - 5)) 条已省略"; fi
   } >&2
 fi
-rm -f "$wt_docs" "$wt_blk" "$wt_warn" 2>/dev/null || true
+wt_scan_cleanup
 return "$wt_rc"
 }
 

@@ -112,7 +112,7 @@ git for-each-ref
 - **当前树**：已脱敏；`0.1.8` tarball 扫描 0 命中；`git grep` 门禁为空。
 - **Git 历史**：**未清洁**；main 历史仍有 7 个提交含旧标识（品牌 / 域名 / 仓库组 / 项目名 / 家目录）。
 - **npm**：`0.1.6` 已撤回；`0.1.0–0.1.5` 已 deprecate（超 72h，tarball 仍可下载，需 npm support 才能删）。
-- **防复发**：pre-push 新增私有词表（`$DIA_SENSITIVE_FILE`，默认 `~/.config/dia/sensitive.txt`，**不入仓**），任何文件类型命中即阻断。
+- **防复发**：pre-push 新增私有词表（`$DIA_SENSITIVE_FILE`，默认 `~/.config/dia/sensitive.txt`，**不入仓**），任何文件类型命中：token 在默认分支基线树已存在 → 仅告警；基线树不存在 → 阻断（本公开仓已脱敏 → 新引入一律阻断）。
 - 结论：**当前树 pass；历史 blocked**。转 visibility / 发版前仍需处理历史。
 
 ---

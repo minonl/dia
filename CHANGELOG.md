@@ -4,7 +4,22 @@
 
 ## Unreleased
 
-（暂无）
+### fix(wt): 私有词表按「基线树是否已存在」分级（既有标识仅告警，新引入仍阻断）
+
+- 背景：私有词表（#261）原为公开仓防复发而设，命中即阻断、任何文件类型不豁免；但守卫经
+  `dia wt adopt` 全局装到所有仓，词表也是用户级全局 —— 内部仓里满地都是的内部标识（仓库名/域名）
+  一旦出现在被修改的行里就硬拦（编辑既有行也算新增行；词表因此被反复删词：2026-12-10 就删过 3 个
+  false-positive token），用户只能 `DIA_SENSITIVE_FILE=/dev/null` 拆掉整层防护
+- 现按 token 判定：**默认分支（mainline）merge-base 基线树已存在该 token → 仅告警（不阻断）**；
+  **基线树不存在 → 阻断**（本次新引入的 token，公开仓防复发主路径不变）
+- 判定基线用默认分支的 merge-base，不用推送 range 基线（后者可能是 feature 分支已推送的旧提交，
+  #282 增量推送场景下会把分支自有 token 误当既有标识）
+- 基线不可解析（浅克隆/无默认分支/空树兜底）→ 按「不存在」处理（fail-closed）
+- 红队加固：token trim 改 POSIX `[[:blank:]]`（BSD sed 的 `[ \t]` 会剥掉字面 `t` → 子串误匹配降级）；
+  同行多 token 任一为「新 token」即阻断（不被排在前面的既有 token 掩蔽）；临时词表文件 `umask 077` + EXIT trap 清理；
+  基线存在性检查加 `-I`（不匹配二进制，与 diff 扫描口径对齐）
+- 钩子模板变更 → `guard-version: 5`（升级后 `dia wt adopt <repo> --apply` 刷新钩子副本）
+- 回归：`adopt.test.sh` 新增「基线已存在 token → 仅告警不阻断」「同行既有+新 token 仍阻断」「token 首尾含 t 不被 BSD sed 截断」；#282 反例改用新 token 仍阻断
 
 ## 0.9.1 — 2026-12-24
 

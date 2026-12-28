@@ -185,9 +185,10 @@ undo_scan
 if try_push && grep -q '另有 2 条已省略' "$TD/push.err"; then ok "告警上限 5 条并提示省略数"; else bad "告警未按上限省略"; fi
 undo_scan
 
-# 私有词表：命中即阻断（文档也不豁免）；词表缺失时不误拦（2026-11-27）
+# 私有词表：基线不存在的新 token 命中即阻断（文档也不豁免）；词表缺失时不误拦（2026-11-27）
 WL="$HOME/.config/dia/sensitive.txt"; mkdir -p "$(dirname "$WL")"
 TOKEN="$(printf 'in''tranet-marker-9f3a')"
+TOKEN2="$(printf 'in''tranet-marker-7b2c')"
 # ① 词表缺失：同样内容应放行（避免「没配词表就全拦」）
 printf 'x=%s\n' "$TOKEN" > "$SCAN_W/word-allow.md"; commit_scan word-allow
 try_push && ok "未配置词表时不误拦" || bad "未配置词表时误拦"
@@ -223,11 +224,38 @@ git -C "$SCAN_W" fetch -q origin feat/y 2>/dev/null || true
 : > "$TD/push.err"
 git -C "$SCAN_W" push -q --force-with-lease origin feat/y >"$TD/push.out" 2>"$TD/push.err"; rc=$?
 if [ "$rc" = 0 ] && ! grep -q '\[dia-wt\]' "$TD/push.err"; then ok "rebase 后 force-push 不误报 main 历史（#282）"; else bad "rebase 后 force-push 被误拦或出守卫提示（#282 未修）"; sed -n '1,4p' "$TD/push.err" | sed 's/^/     | /'; fi
-# 反例：本分支新增的 token 仍必须阻断（修 #282 不能顺带削弱扫描面）
-printf 'mine=%s\n' "$TOKEN" > "$SCAN_W/branch-token.txt"; commit_scan branch-token
+# 反例：本分支新增的 token（基线树不存在）仍必须阻断（修 #282 不能顺带削弱扫描面）
+printf '# 词表\n%s\n%s\n' "$TOKEN" "$TOKEN2" > "$WL"
+printf 'mine=%s\n' "$TOKEN2" > "$SCAN_W/branch-token.txt"; commit_scan branch-token
 : > "$TD/push.err"
 git -C "$SCAN_W" push -q --force-with-lease origin feat/y >"$TD/push.out" 2>"$TD/push.err"; rc=$?
 if [ "$rc" -ne 0 ] && grep -q 'private-wordlist' "$TD/push.err"; then ok "本分支新增 token 仍阻断（#282 未削弱扫描）"; else bad "修 #282 后本分支 token 未被阻断"; fi
+git -C "$SCAN_W" reset -q --hard HEAD~1
+# 基线已存在的 token（内部仓名/内部域名）：编辑既有行 / 新增引用 → 仅告警，不阻断（2026-12-28）
+printf 'edit=%s\n' "$TOKEN" > "$SCAN_W/main-token.txt"; commit_scan preexisting-warn
+: > "$TD/push.err"
+git -C "$SCAN_W" push -q --force-with-lease origin feat/y >"$TD/push.out" 2>"$TD/push.err"; rc=$?
+if [ "$rc" = 0 ] && grep -q '私有词表命中' "$TD/push.err" && ! grep -q '已阻断' "$TD/push.err" && [ ! -s "$TD/push.out" ]; then ok "基线已存在 token：仅告警不阻断（编辑既有行不再被拦）"; else bad "基线已存在 token 未降级为告警（rc=${rc}）"; sed -n '1,6p' "$TD/push.err" | sed 's/^/     | /'; fi
+git -C "$SCAN_W" reset -q --hard HEAD~1
+# P1 回归（2026-12-28）：同行既有 token（在前）+ 新 token（在后）→ 必须阻断（不得被首个命中掩蔽）
+printf '# 词表\n%s\n%s\n' "$TOKEN" "$TOKEN2" > "$WL"
+printf 'both=%s %s\n' "$TOKEN" "$TOKEN2" > "$SCAN_W/both-tokens.txt"; commit_scan both-tokens
+: > "$TD/push.err"
+git -C "$SCAN_W" push -q --force-with-lease origin feat/y >"$TD/push.out" 2>"$TD/push.err"; rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'private-wordlist' "$TD/push.err"; then ok "同行既有+新 token：仍阻断（不被首个命中掩蔽）"; else bad "同行既有+新 token 被掩蔽放行"; fi
+git -C "$SCAN_W" reset -q --hard HEAD~1
+# P0 回归（2026-12-28）：token 首尾含 t + 基线含剥离后子串 → 不得被误降级（BSD sed 的 [ \t] 坑）
+TOKEN_T="$(printf 't''marker-t')"
+printf 'base=%s\n' "$(printf 'mar''ker-')" > "$R/marker-base.txt"
+git -C "$R" add marker-base.txt && git -C "$R" commit -qm marker-base --no-verify >/dev/null 2>&1
+git -C "$R" push --no-verify -q origin main 2>/dev/null || bad "夹具：main 推送失败"
+git -C "$SCAN_W" fetch -q origin main 2>/dev/null || true
+git -C "$SCAN_W" rebase -q origin/main >/dev/null 2>&1 || bad "夹具：rebase 失败"
+printf '# 词表\n%s\n' "$TOKEN_T" > "$WL"
+printf 'leak=%s\n' "$TOKEN_T" > "$SCAN_W/token-t.txt"; commit_scan token-t
+: > "$TD/push.err"
+git -C "$SCAN_W" push -q --force-with-lease origin feat/y >"$TD/push.out" 2>"$TD/push.err"; rc=$?
+if [ "$rc" -ne 0 ] && grep -q 'private-wordlist' "$TD/push.err"; then ok "token 首尾含 t 不被 BSD sed 截断（P0 回归）"; else bad "token 首尾含 t 被误降级（BSD sed \\t 坑）"; sed -n '1,6p' "$TD/push.err" | sed 's/^/     | /'; fi
 git -C "$SCAN_W" reset -q --hard HEAD~1
 rm -f "$WL"
 
@@ -351,10 +379,10 @@ if [ "$rc" = 0 ] && ! grep -q 'unbound variable' "$TD/p316.empty"; then ok "空 
 
 # off 只关推送闸，敏感扫描仍生效（红队 medium）
 rm -f "$WL"
-printf '# 词表\n%s\n' "$TOKEN" > "$WL"
+printf '# 词表\n%s\n' "$TOKEN2" > "$WL"
 set_policy off
 git -C "$R" checkout -q -b feat/scantest
-printf 'tok=%s\n' "$TOKEN" > "$R/scan-tok.txt"; git -C "$R" add scan-tok.txt; git -C "$R" commit -qm st --no-verify >/dev/null 2>&1
+printf 'tok=%s\n' "$TOKEN2" > "$R/scan-tok.txt"; git -C "$R" add scan-tok.txt; git -C "$R" commit -qm st --no-verify >/dev/null 2>&1
 : > "$TD/p316.err"
 git -C "$R" push -q origin feat/scantest:refs/heads/feat/mp-e >"$TD/p316.out" 2>"$TD/p316.err"; rc=$?
 if [ "$rc" -ne 0 ] && grep -q 'private-wordlist' "$TD/p316.err"; then ok "policy=off 时敏感扫描仍拦（只关推送闸）"; else bad "policy=off 把敏感扫描也短路了（${rc}）"; fi

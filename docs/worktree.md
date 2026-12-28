@@ -45,12 +45,12 @@ dia wt adopt --all --apply     # 批量：仓根下所有主 checkout（跳过 *
 pre-push 的敏感扫描按**固定顺序**判定（`packages/wt/bin/dia-wt` `wt_guard_scan`）：
 
 1. 凭证（`BEGIN … PRIVATE KEY` / `AKIA` +16 / `ghp_…` / `github_pat_…`）→ **任何文件**都阻断（文档不豁免）；
-2. **私有词表**（`$DIA_SENSITIVE_FILE`，默认 `~/.config/dia/sensitive.txt`；一行一个 token，`#` 开头为注释）：命中即阻断，**任何文件类型都不豁免**。词表本身**不入仓**——它就是敏感清单，提交进公开仓等于二次泄漏；
+2. **私有词表**（`$DIA_SENSITIVE_FILE`，默认 `~/.config/dia/sensitive.txt`；一行一个 token，`#` 开头为注释）：大小写不敏感子串匹配，任何文件类型都扫；**token 在默认分支基线树已存在 → 仅告警**（内部仓既有标识，编辑既有行/新增引用不阻断），**基线树不存在 → 阻断**（本次新引入的 token，公开仓防复发主路径）。词表本身**不入仓**——它就是敏感清单，提交进公开仓等于二次泄漏；
 3. 敏感目录（`~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.kube`、`~/.docker`、`~/.config/gcloud`、`~/.npmrc`、`~/.pypirc`、`~/.git-credentials`、`~/.env`）→ 一律阻断（`.md` 也不豁免）；
 4. 其余**绝对 home 路径**：文档（`.md` / `.markdown` / `.mdx`）只告警，其它文件阻断。
 
-告警与阻断**只写 stderr**（stdout 属于 git 协议，保持空白），最多 5 条 + 「另有 N 条已省略」。
-词表命中只报「第几条」，**不回显 token**；词表缺失/为空时该项静默跳过。
+告警与阻断**只写 stderr**（stdout 属于 git 协议，保持空白）；每类（阻断 / 词表告警 / home 路径告警）最多 5 条 + 「另有 N 条已省略」。
+词表命中（阻断 / 告警）只报「第几条」，**不回显 token**；词表缺失/为空时该项静默跳过。
 
 **扫描范围**（#282）：`merge-base(HEAD, 基线)..HEAD`，基线取两个候选中的**更近者**：
 

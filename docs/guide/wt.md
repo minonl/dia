@@ -25,7 +25,7 @@ dia wt list [repo-path]                 # 所有 worktree + 分支 + 是否脏
 dia wt create <repo-path> <feature>     # 建 <repo>-worktree--<feature>（默认基于默认分支）
 dia wt status [repo-path]               # 清理前必查：唯一工作副本 + 改动重叠
 dia wt check [<repo>...] [--all]        # 依赖体检（软链/逃逸/悬空）
-dia wt route <repo-path>                # 开工前必查：合并通道（owner 自合 / LGTM+bot）
+dia wt route <repo-path>                # 开工前必查：合并通道（个人仓 owner 自合 / 组织仓 h5-bot review）
 dia wt clean <repo-path> <feature>      # 要求工作区干净；分支未合并/未删净 → 退出码 1（不谎报）
 dia wt prune-merged [<repo>] [--apply]  # 默认 dry-run，--apply 才删（用 -d，非 -D）
 ```

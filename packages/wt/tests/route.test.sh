@@ -37,9 +37,13 @@ MINE="$(mkrepo myrepo git@git.example.com:example-user/myrepo.git)"
 TEAM="$(mkrepo teamrepo https://git.example.com/org/teamrepo.git)"
 NOREMOTE="$(mkrepo noremote)"
 
-echo "== 1. 无配置 + 非我命名空间 ⇒ MR（安全侧）=="
+echo "== 1. 无配置 + 非我命名空间 ⇒ MR（安全侧；组织仓走 h5-bot review）=="
 [ "$(run "$TEAM")" = 1 ] && ok "退出码 1" || { bad "应 1"; out; }
 see "安全侧默认 MR" && ok "给出默认理由" || { bad "缺理由"; out; }
+see "h5-bot review" && ok "组织仓通道 = h5-bot review" || { bad "缺 h5-bot review"; out; }
+see "reviewer=h5-bot" && ok "说明 reviewer=h5-bot / @h5-bot review" || { bad "缺 reviewer 说明"; out; }
+see "@h5-bot mergeme" && ok "说明作者整行 @h5-bot mergeme" || { bad "缺 @h5-bot mergeme"; out; }
+see "禁止 owner 自合" && ok "明确禁止 owner 自合" || { bad "缺禁止自合说明"; out; }
 
 echo "== 2. 无配置 + 命名空间看着像我的 ⇒ **仍 MR**（不瞎猜）=="
 [ "$(run "$MINE")" = 1 ] && ok "退出码 1（未因命名空间相似而放行）" || { bad "应 1：不能瞎猜"; out; }
@@ -49,6 +53,8 @@ echo "== 3. 配置 my_namespaces ⇒ 我的仓 = MR + owner 自合 =="
 setcfg "$CFG" '{ "my_namespaces": ["example-user"] }'
 [ "$(run "$MINE")" = 0 ] && ok "退出码 0" || { bad "应 0"; out; }
 see "∈ my_namespaces" && ok "判定来源 = 命名空间" || { bad "来源不对"; out; }
+see "owner 自合" && ok "个人仓保留 owner 自合" || { bad "缺 owner 自合"; out; }
+! see "h5-bot" && ok "个人仓输出不引入 h5-bot 通道" || { bad "个人仓误出 h5-bot"; out; }
 [ "$(run "$TEAM")" = 1 ] && ok "非我命名空间仍 MR" || { bad "应 1"; out; }
 
 echo "== 4. direct 名单 ⇒ owner 自合（覆盖默认）=="
@@ -91,7 +97,7 @@ EX="$TD/explicit.json"; setcfg "$EX" '{ "direct": ["teamrepo"] }'
 env DIA_WT_ROUTE_CONFIG="$EX" bash "$WT" route "$TEAM" >"$TD/out.txt" 2>&1; RC=$?
 [ "$RC" = 0 ] && ok "显式配置生效（teamrepo = owner 自合）" || { bad "显式配置未生效（rc=${RC}）"; out; }
 env DIA_WT_ROUTE_CONFIG="$EX" bash "$WT" route "$MINE" >"$TD/out.txt" 2>&1; RC=$?
-[ "$RC" = 1 ] && ok "其余配置被忽略（myrepo 走 LGTM+bot）" || { bad "应忽略数据根配置（rc=${RC}）"; out; }
+[ "$RC" = 1 ] && ok "其余配置被忽略（myrepo 走 h5-bot review）" || { bad "应忽略数据根配置（rc=${RC}）"; out; }
 rm -f "$EX"
 
 echo "== 11. worktree 路径输入 ⇒ 归主仓判定 =="
@@ -101,10 +107,12 @@ RC="$(run "$TD/teamrepo-worktree--t1")"
 [ "$RC" = 0 ] && ok "worktree 归主仓 → owner 自合" || { bad "worktree 判定错（rc=${RC}）"; out; }
 see "teamrepo" && ok "报出主仓名" || { bad "未报主仓名"; out; }
 
-echo "== 12. 非 git 目录 ⇒ 信息不足（rc=2）=="
+echo "== 12. 非 git 目录 ⇒ 信息不足（rc=2，按组织仓新通道处理）=="
 mkdir -p "$TD/plain"
 [ "$(run "$TD/plain")" = 2 ] && ok "退出码 2" || { bad "应 2"; out; }
 see "不是 git 仓" && ok "给出理由" || { bad "缺理由"; out; }
+see "h5-bot review" && ok "信息不足也提示 h5-bot review" || { bad "缺 h5-bot review"; out; }
+see "禁止 owner 自合" && ok "信息不足也提示禁止 owner 自合" || { bad "缺禁止自合"; out; }
 
 echo
 echo "── PASS $PASS · FAIL $FAIL ──"

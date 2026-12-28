@@ -112,7 +112,7 @@ dia wt gate <repo> <feature>
 ```
 
 顺序：`check`（依赖体检 R20）→ `doctor` → 目标 worktree 无未提交改动 → `ahead origin/<default> > 0`。
-**只做本地门禁，不做 merge / push**——合并仍走 MR + `@bot mergeme`。
+**只做本地门禁，不做 merge / push**——合并仍走 MR（通道见 `dia wt route`）。
 
 ## 4. 日常命令
 

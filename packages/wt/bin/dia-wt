@@ -124,7 +124,7 @@ EOF
 wt_usage_route() {
   cat <<'EOF'
 用法：dia wt route <repo-path>
-  ★ 开工前必查：打印该仓的合并通道（owner 自合 / LGTM+bot）与 MR 平台信息（只读）。
+  ★ 开工前必查：打印该仓的合并通道（个人仓 owner 自合 / 组织仓 h5-bot review，禁止自合）与 MR 平台信息（只读）。
 EOF
 }
 wt_usage_scope() {
@@ -139,7 +139,7 @@ wt_usage_gate() {
   cat <<'EOF'
 用法：dia wt gate <repo-path> <feature>
   提交 MR 前门禁：check（R20 依赖体检）→ doctor → 目标 worktree 无未提交改动 → ahead origin/<default> > 0。
-  只做本地门禁，不做 merge / push；合并仍走 MR + @bot mergeme。
+  只做本地门禁，不做 merge / push；合并仍走 MR（通道见 dia wt route）。
 EOF
 }
 wt_usage_guard() {
@@ -1271,6 +1271,12 @@ cmd_clean() {
 #   ③ remote 命名空间 ∈ `my_namespaces` → 个人仓：MR + owner 自合（"这是我的仓" = 可推导事实）
 #   ④ 其余 / 信息不足                   → **走 MR**（安全侧兜底）
 #
+# 合并通道（2026-12-28）：
+#   个人仓（direct）    → MR + owner 自合（自动化验收 + 独立 review 后自合，不发 @bot mergeme）
+#   组织/团队仓（mr）   → MR + h5-bot review（reviewer=h5-bot / 评论 `@h5-bot review` → lgtm →
+#                          作者整行 `@h5-bot mergeme`；h5-bot 未覆盖或不可用 → 人工 LGTM + `@bot mergeme`），
+#                          **禁止 owner 自合**
+#
 # 配置读取（**数据根为准**，可与个人仓基线合并；三个名单键取**并集**：本地只能增、不能删）：
 #   $YAN_ROUTE_CONFIG                           显式指定（最高优先，一般不用）
 #   $YAN_DATA_ROOT/route.json                   本机主入口 —— **可以是软链**，指向个人仓里的版本化文件
@@ -1280,7 +1286,7 @@ cmd_clean() {
 #      只在输出里给「推测 + 如何确认」，由人核对（glab auth status）后写进配置。
 #
 # 用法：dia wt route <repo-path>
-# 退出码：0 = MR + owner 自合（个人仓）；1 = MR + LGTM + bot（团队仓）；2 = 信息不足（按团队仓处理）
+# 退出码：0 = MR + owner 自合（个人仓）；1 = MR + h5-bot review（组织/团队仓，禁止 owner 自合）；2 = 信息不足（按组织/团队仓处理）
 # ═══════════════════════════════════════════════════════════════════════════
 
 # ── remote 命名空间：`<host>/<ns>/<repo>` 里的 `<ns>`（无 remote → 空）────────
@@ -1400,24 +1406,29 @@ EOS
       exit 0 ;;
     mr)
       cat <<EOS
-  结论    : ✅ **MR + LGTM + @bot mergeme**（组织/团队仓）｜依据：$why
+  结论    : ✅ **MR + h5-bot review**（组织/团队仓）｜依据：$why
+            通道：MR 指派 reviewer=h5-bot（或评论 @h5-bot review）→ lgtm → 作者整行 @h5-bot mergeme
+            兜底：h5-bot 未覆盖或不可用 → 人工 LGTM + @bot mergeme；**禁止 owner 自合**（2026-12-28）
   正确姿势:
       git worktree add <平级路径> -b feat/<feature> origin/main
       # ... 开发 + 自测 + rebase（落后必须为 0）...
       glab mr create ... --source-branch feat/<feature> --target-branch main --yes
-      # 等 LGTM → @bot mergeme（yan-mr wait 可一键盯完）
+      # MR 指派 reviewer=h5-bot（或评论 @h5-bot review）→ 等 lgtm
+      # → 作者整行评论 @h5-bot mergeme（h5-bot 不可用则人工 LGTM + @bot mergeme；yan-mr wait 可一键盯完）
 EOS
       exit 1 ;;
     *)
       cat <<EOS
-  结论    : ⚠️ **信息不足，按「MR + LGTM + bot」处理**（安全侧）｜依据：$why
+  结论    : ⚠️ **信息不足，按组织/团队仓处理**（安全侧）｜依据：$why
+            默认通道：MR + h5-bot review（reviewer=h5-bot / @h5-bot review → lgtm → 作者整行 @h5-bot mergeme；
+            或人工 LGTM + @bot mergeme）；**禁止 owner 自合**
   补齐判定（任选）:
       1) 让仓有 origin remote ⇒ 命名空间可推导；
       2) 写配置（数据根为主入口，可与个人仓基线合并；名单取并集）：
          \$YAN_DATA_ROOT/route.json                    ← 本机；**可以是软链**（指向个人仓版本化文件）
          \$PERSONAL_AGENT_DIR/config/yan-route.json    ← 个人仓基线（跨设备）
          { "my_namespaces": ["<你的 gitlab 账号>"], "direct": ["<我自持的仓名>"], "mr": [] }
-         （`direct` 现表示「个人仓 → owner 自合」；路径已不再直推）
+         （\`direct\` 现表示「个人仓 → owner 自合」；路径已不再直推）
 EOS
       if [ -n "$ns" ] && [ -z "$_cfg_ns" ]; then
         local guess; guess="$(git -C "$repo" config --get user.email 2>/dev/null | sed 's/@.*//' || true)"
@@ -2335,7 +2346,7 @@ dia wt —— worktree 目录形式选型 + 创建（唯一实现）
   dia wt doctor [<repo>...] [--all] [--json] [--fix]
                                                # 巡检：配置/钩子/探针/主 checkout/worktree 卫生；--fix 重装守卫钩子
   dia wt gate   <repo> <feature>               # 提交 MR 前：check + doctor + 干净 + ahead>0
-  dia wt route  <repo-path>              # ★ 开工前必查：合并通道（owner 自合 / LGTM+bot；一律走 MR）
+  dia wt route  <repo-path>              # ★ 开工前必查：合并通道（个人仓 owner 自合 / 组织仓 h5-bot review；一律走 MR）
   dia wt scope  <repo|worktree> [--feature <slug>] [--session <id>]   # ★ 产出作用域声明（设计 §4.5）
   dia wt scope  --show                   # 看与当前目录匹配的作用域声明
   dia wt scope  --list                   # 列出全部作用域文件（按 worktree 分文件）

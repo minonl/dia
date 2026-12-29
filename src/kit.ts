@@ -421,11 +421,38 @@ export function resolveKitDir(id: string, range: string): string {
 }
 
 /** 按 id@range 从安装目录安装 */
-export function installRef(ref: string): KitInstallResult {
+export function installRef(ref: string, opts: { force?: boolean } = {}): KitInstallResult {
   const at = ref.lastIndexOf("@");
   const id = at > 0 ? ref.slice(0, at) : ref;
   const range = at > 0 ? ref.slice(at + 1) : "*";
-  return install(resolveKitDir(id, range));
+  return install(resolveKitDir(id, range), opts);
+}
+
+/** 同 kit 各版本 lock 里记录过、且当前磁盘内容仍等于该记录的产物 = dia 托管。
+ *  允许升级 / 回滚 / 同版本内容刷新时备份后覆盖（不用 --force）；用户手改过的内容哈希不匹配 → 仍 E_CONFLICT。 */
+function ownedManagedPaths(kitsRoot: string, id: string): Set<string> {
+  const owned = new Set<string>();
+  const idDir = join(kitsRoot, id);
+  if (!existsSync(idDir)) return owned;
+  for (const v of versionDirs(idDir)) {
+    const dir = join(idDir, v);
+    const lockFile = join(dir, "kit.lock");
+    if (!existsSync(lockFile)) continue;
+    let lock: any;
+    try { lock = JSON.parse(readFileSync(lockFile, "utf8")); } catch { continue; /* 坏 lock 不阻塞 */ }
+    for (const r of lock.rendered ?? []) {
+      if (r?.type === "dir" || typeof r?.path !== "string") continue;
+      const p = resolve(r.path);
+      try {
+        if (r.type === "file") {
+          if (!isSymlink(p) && statSync(p).isFile() && shaFile(p) === r.value) owned.add(p);
+        } else if (r.type === "link") {
+          if (isSymlink(p) && realpathSync(p) === realpathSync(resolve(dir, r.value))) owned.add(p);
+        }
+      } catch { /* 文件不存在/断链：不算当前可覆盖 */ }
+    }
+  }
+  return owned;
 }
 
 export function install(from: string, opts: { ref?: string; dryRun?: boolean; json?: boolean; force?: boolean } = {}): KitInstallResult {
@@ -442,10 +469,13 @@ export function install(from: string, opts: { ref?: string; dryRun?: boolean; js
   const hasContent = ["files", "skills", "bin", "dirs", "knowledge", "commands", "config"]
     .some((k) => ((m as any)[k]?.length ?? 0) > 0);
   if (!hasContent) throw new Error("E_MANIFEST: kit 未声明任何内容（files/skills/bin/dirs/knowledge/commands/config）");
-  const planned = renderContent(src.dir, target, m, { dryRun: true, force: opts.force }) ?? [];
+  const ownedPre = ownedManagedPaths(kitsRoot, m.id);
+  const planned = renderContent(src.dir, target, m, { dryRun: true, force: opts.force, owned: ownedPre }) ?? [];
   if (opts.dryRun) return { id: m.id, version: m.version, dir: target, root: kitRoot, rendered: planned, hash: null, changed: false };
 
   return withInstallLock(join(kitsRoot, ".install.lock"), () => {
+    // 锁内重算托管集合，避免并发安装的 TOCTOU
+    const owned = ownedManagedPaths(kitsRoot, m.id);
     const alreadyInstalled = existsSync(join(target, "kit.lock"));
     const changed = !alreadyInstalled || hashTree(src.dir) !== hashTree(target);
 
@@ -476,7 +506,7 @@ export function install(from: string, opts: { ref?: string; dryRun?: boolean; js
     }
 
     // 渲染（软链必须指向最终 target，不能在 staging 里建）
-    const rendered = renderContent(src.dir, target, m, { force: opts.force }) ?? planned;
+    const rendered = renderContent(src.dir, target, m, { force: opts.force, owned }) ?? planned;
     const appliedConfig = config.apply(m.config ?? []);
     const hash = hashTree(target);
     writeFileSync(join(target, "kit.lock"), JSON.stringify({
@@ -607,30 +637,41 @@ export function verify(id: string, version?: string): { ok: boolean; version: st
 export function remove(id: string): { removed: string[]; skipped: string[] } {
   const idDir = join(dataDir(), "kits", id);
   if (!existsSync(idDir)) throw new Error("E_NOT_INSTALLED");
+  const versions = versionDirs(idDir);
   const removed: string[] = [];
   const skipped: string[] = [];
-  for (const v of readdirSync(idDir)) {
+  // 同一路径按所有版本的 lock 汇总：匹配任一已记录值即 dia 托管（升级/回滚后都算），
+  // 匹配不到（用户手改）才 skipped。避免升级后旧 lock 的旧 sha 误报 skipped。
+  const byPath = new Map<string, { dir: string; r: RenderedEntry }[]>();
+  for (const v of versions) {
     const dir = join(idDir, v);
     const lockFile = join(dir, "kit.lock");
-    if (existsSync(lockFile)) {
-      const lock = JSON.parse(readFileSync(lockFile, "utf8"));
-      for (const r of lock.rendered as RenderedEntry[]) {
-        if (r.type === "dir") continue; // dirs 不删也不记账为 skipped
-        if (!existsSync(r.path) && !isSymlink(r.path)) continue;
-        if (r.type === "file") {
-          if (!isSymlink(r.path) && shaFile(r.path) === r.value) { unlinkSync(r.path); removed.push(r.path); }
-          else skipped.push(r.path);
-        } else {
-          let cur = "";
-          try { cur = realpathSync(r.path); } catch { skipped.push(r.path); continue; }
-          const want = resolve(dir, r.value);
-          if (existsSync(want) && cur === realpathSync(want)) { unlinkSync(r.path); removed.push(r.path); }
-          else skipped.push(r.path);
-        }
+    if (!existsSync(lockFile)) continue;
+    let lock: any;
+    try { lock = JSON.parse(readFileSync(lockFile, "utf8")); } catch { continue; }
+    for (const r of lock.rendered ?? []) {
+      if (!r || r.type === "dir" || typeof r.path !== "string") continue;
+      const p = resolve(r.path);
+      if (!byPath.has(p)) byPath.set(p, []);
+      byPath.get(p)!.push({ dir, r });
+    }
+  }
+  for (const [p, entries] of byPath) {
+    if (!existsSync(p) && !isSymlink(p)) continue;
+    let matched = false;
+    for (const { dir, r } of entries.slice().reverse()) { // 新版在前
+      if (r.type === "file") {
+        if (!isSymlink(p) && shaFile(p) === r.value) { unlinkSync(p); removed.push(p); matched = true; break; }
+      } else {
+        let cur = "";
+        try { cur = realpathSync(p); } catch { continue; }
+        const want = resolve(dir, r.value);
+        if (existsSync(want) && cur === realpathSync(want)) { unlinkSync(p); removed.push(p); matched = true; break; }
       }
     }
-    rmSync(dir, { recursive: true, force: true });
+    if (!matched) skipped.push(p);
   }
+  for (const v of versions) rmSync(join(idDir, v), { recursive: true, force: true });
   rmSync(idDir, { recursive: true, force: true });
   return { removed, skipped };
 }

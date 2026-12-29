@@ -503,11 +503,11 @@ export function install(from: string, opts: { ref?: string; host?: string; home?
         const kitDir = resolve(target, ref);
         if (!kitDir.startsWith(target + sep)) throw new Error(`E_MANIFEST: kit escapes persona dir: ${ref}`);
         if (!existsSync(join(kitDir, "dia.json"))) throw new Error(`E_MANIFEST: kit manifest missing: ${ref}`);
-        const r = kit.install(kitDir);
+        const r = kit.install(kitDir, { force: opts.force });
         kitRefs.push({ id: r.id, version: r.version });
       } else {
         // 外部引用：`<id>[@<range>]`，从 dia 安装目录的 kits/ 解析（2026-11-09）
-        const r = kit.installRef(ref);
+        const r = kit.installRef(ref, { force: opts.force });
         const at = ref.lastIndexOf("@");
         kitRefs.push({ id: r.id, version: r.version, range: at > 0 ? ref.slice(at + 1) : "*" });
       }

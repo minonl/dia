@@ -428,6 +428,28 @@ export function installRef(ref: string): KitInstallResult {
   return install(resolveKitDir(id, range));
 }
 
+/** 同 kit 旧版本渲染过的产物（files/links）= dia 托管：升级到新版时允许备份后覆盖，不用 --force。
+ *  只认**其它版本**的 kit.lock，保护同版本重装时用户的手改（仍按 E_CONFLICT 拒绝）。 */
+function ownedFromPreviousVersions(kitsRoot: string, id: string, target: string): Set<string> {
+  const owned = new Set<string>();
+  const idDir = join(kitsRoot, id);
+  if (!existsSync(idDir)) return owned;
+  for (const v of versionDirs(idDir)) {
+    const dir = join(idDir, v);
+    if (resolve(dir) === resolve(target)) continue;
+    const lockFile = join(dir, "kit.lock");
+    if (!existsSync(lockFile)) continue;
+    try {
+      const lock = JSON.parse(readFileSync(lockFile, "utf8"));
+      for (const r of lock.rendered ?? []) {
+        if (r?.type === "dir" || typeof r?.path !== "string") continue;
+        owned.add(resolve(r.path));
+      }
+    } catch { /* 坏 lock 不阻塞升级 */ }
+  }
+  return owned;
+}
+
 export function install(from: string, opts: { ref?: string; dryRun?: boolean; json?: boolean; force?: boolean } = {}): KitInstallResult {
   const src = resolveSource(from, opts.ref);
   const m = readKitManifest(src.dir);
@@ -442,7 +464,9 @@ export function install(from: string, opts: { ref?: string; dryRun?: boolean; js
   const hasContent = ["files", "skills", "bin", "dirs", "knowledge", "commands", "config"]
     .some((k) => ((m as any)[k]?.length ?? 0) > 0);
   if (!hasContent) throw new Error("E_MANIFEST: kit 未声明任何内容（files/skills/bin/dirs/knowledge/commands/config）");
-  const planned = renderContent(src.dir, target, m, { dryRun: true, force: opts.force }) ?? [];
+  // 只有「新版首次安装」才继承旧版托管权限；同版本重装仍保护手改（E_CONFLICT）
+  const owned = existsSync(join(target, "kit.lock")) ? new Set<string>() : ownedFromPreviousVersions(kitsRoot, m.id, target);
+  const planned = renderContent(src.dir, target, m, { dryRun: true, force: opts.force, owned }) ?? [];
   if (opts.dryRun) return { id: m.id, version: m.version, dir: target, root: kitRoot, rendered: planned, hash: null, changed: false };
 
   return withInstallLock(join(kitsRoot, ".install.lock"), () => {
@@ -476,7 +500,7 @@ export function install(from: string, opts: { ref?: string; dryRun?: boolean; js
     }
 
     // 渲染（软链必须指向最终 target，不能在 staging 里建）
-    const rendered = renderContent(src.dir, target, m, { force: opts.force }) ?? planned;
+    const rendered = renderContent(src.dir, target, m, { force: opts.force, owned }) ?? planned;
     const appliedConfig = config.apply(m.config ?? []);
     const hash = hashTree(target);
     writeFileSync(join(target, "kit.lock"), JSON.stringify({

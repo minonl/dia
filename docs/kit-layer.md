@@ -76,6 +76,7 @@
 | P2c | 槽位排序按 `installedAt`（同 semver 多 commit 不再选错） | ✅ #149 #150 |
 | P2d | 版本治理：`dia kit gc`（保最近 N 版 + persona 引用版本） | ✅ #154 #155 |
 | P3 | dabo 声明同一套 kit，验证「换 persona 不换经验」 | ✅ dabo-agent #4 |
+| P4 | 通用委托基座：`clean-slice` kit（minimal worker + 默认委托协议 skill），persona 只特化领域角色 | ✅ [clean-slice-kit.md](clean-slice-kit.md) |
 
 ### 原计划
 

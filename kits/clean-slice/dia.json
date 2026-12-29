@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "kind": "kit",
+  "id": "clean-slice",
+  "version": "0.1.0",
+  "root": ".",
+  "tags": ["clean-slice", "subagent", "delegation", "team", "worker"],
+  "knowledge": ["knowledge"],
+  "skills": [
+    {
+      "from": "skills/clean-slice",
+      "name": "clean-slice",
+      "mode": "link",
+      "to": "~/.config/opencode/skill/clean-slice"
+    },
+    {
+      "from": "skills/clean-slice",
+      "name": "clean-slice",
+      "mode": "link",
+      "to": "~/.agents/skills/clean-slice"
+    },
+    {
+      "from": "skills/clean-slice",
+      "name": "clean-slice",
+      "mode": "link",
+      "to": "~/.dsh/skills/clean-slice"
+    }
+  ],
+  "files": [
+    {
+      "from": "agents/dia-slice-worker.md",
+      "to": "~/.config/opencode/agents/dia-slice-worker.md"
+    }
+  ],
+  "requires": { "dia": ">=0.10.0" }
+}

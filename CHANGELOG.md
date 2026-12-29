@@ -4,6 +4,16 @@
 
 ## Unreleased
 
+### feat(kit): clean-slice kit（通用切片委托 + 默认团队协议）
+
+- 新增内置 kit `kits/clean-slice@0.1.0`：最小 `dia-slice-worker` subagent agent（无 persona 规则）+
+  `clean-slice` 协议 skill（三例外默认委托 / brief 四件套 / 总-分校验 / solo 显式 / 宿主降级）+ 知识页；
+  persona 订阅 `clean-slice@>=0.1.0` 即可共享；worker 渲染到 `~/.config/opencode/agents/dia-slice-worker.md`，
+  skill 软链到 opencode / agents / dsh skill 目录
+- kit 升级修复：新版首次安装继承同名 kit 旧版 `kit.lock` 的 rendered 路径（自动备份后覆盖，避免 `files`
+  目标升级 `E_CONFLICT`）；同版本重装仍保护手改
+- 文档：`docs/clean-slice-kit.md` + `docs/kit-layer.md` 进度；新增 `tests/clean-slice-kit.test.ts`
+
 ### feat(wt): route 组织仓输出改为 h5-bot review（禁止 owner 自合）
 
 - 组织/团队仓（verdict=mr）输出改为 MR + h5-bot review：`reviewer=h5-bot` / `@h5-bot review` → lgtm →

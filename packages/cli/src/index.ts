@@ -1990,7 +1990,7 @@ async function kitCli(argv: string[]): Promise<number> {
     if (sub === "add") {
       const from = flag(args, "--from") || positional(args)[0];
       if (!from) { err("missing --from"); return 2; }
-      const r = kit.install(from, { ref: flag(args, "--ref"), dryRun: has(args, "--dry-run") });
+      const r = kit.install(from, { ref: flag(args, "--ref"), dryRun: has(args, "--dry-run"), force: has(args, "--force") });
       out(asJson ? JSON.stringify(r)
         : `installed kit ${r.id}@${r.version} -> ${r.dir}${r.rendered.length ? `\n  ${r.rendered.map((e: any) => `${e.type}: ${e.path}`).join("\n  ")}` : ""}`);
       return 0;

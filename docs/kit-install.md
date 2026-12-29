@@ -163,8 +163,11 @@ flowchart TD
 ### 3.3 幂等与升级
 
 - 同 `<id>@<version>` 重装：内容哈希一致 → 无写入，返回 `unchanged`；
-- 换版本（`dia kit update`）：旧目录保留（多版本共存），产物按 lock 备份后重写，`dia kit gc` 清理非当前版本；
-- persona 与 kit 版本联动：persona 的 `dia.lock` 记录 `kits: {"yan-core": "0.1.0"}`，`persona verify` 一并校验。
+- 换版本 / 回滚 / 同版本内容刷新：旧目录保留（多版本共存）；若目标产物当前内容匹配**本 kit 任一版本 lock** 的记录
+  （file 的 sha 或 link 的指向），视为 dia 托管 → 先备份再覆盖，无需 `--force`；
+- 用户手改（当前内容不匹配本 kit 任何 lock 记录）→ `E_CONFLICT`，`--force` 可覆盖（先备份）；
+  `remove` 同样只删除匹配任一版本 lock 的产物，否则列入 `skipped`；
+- `dia kit gc` 清理无引用版本；persona 与 kit 版本联动：persona 的 `dia.lock` 记录 `kits`，`persona verify` 一并校验。
 
 ---
 
@@ -172,7 +175,7 @@ flowchart TD
 
 | 命令 | 行为 | 关键约束 |
 |---|---|---|
-| `dia kit add <src> [--ref]` | 取回 → 校验 → 复制 → 渲染 → lock | 不执行任何脚本 |
+| `dia kit add <src> [--ref] [--force]` | 取回 → 校验 → 复制 → 渲染 → lock | 不执行任何脚本 |
 | `dia kit list` | 已装 kit + 版本 + 产物数 | 只读 |
 | `dia kit verify <id> [--version]` | 内容哈希 + 每个产物哈希 | 不一致 → exit 21（`E_HASH`） |
 | `dia kit update <id> --ref` | 新版本 → 备份旧产物 → 重渲染 | 破坏性变更提示 |
@@ -188,7 +191,8 @@ flowchart TD
 2. **不装第三方包**：`npx skills add` 出来的 example-skills 等**不由 kit 管**；kit 只声明 `requires.npx` 并在缺失时 `W_` 告警。
 3. **不管卸载服务**：launchd/cron 任务归 `dia job`，kit 不创建任务。
 4. **不写默认 agent**：`default_agent` 只允许通过 `config` 显式声明（P2），且必须可回滚；kit 不猜。
-5. **不碰用户手改**：产物哈希不匹配一律 skip，不覆盖、不删除。
+5. **保护用户手改**：当前内容匹配本 kit 任一版本 lock 记录 → 视为 dia 托管（升级/回滚可备份后覆盖）；
+   不匹配则拒绝覆盖/删除（`--force` 例外，覆盖前备份）。
 
 安全（沿用 persona §4）：来源白名单（git host + owner）、`--ref` 解析成 commit sha 落 lock、路径不得越出包根、`--dry-run` 列出将写入的每个路径。
 

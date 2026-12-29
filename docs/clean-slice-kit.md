@@ -47,9 +47,9 @@ dia kit verify clean-slice
 
 ## 升级与冲突
 
-kit `files` 落到宿主目录（如 `~/.config/opencode/agents/dia-slice-worker.md`）。新版 kit 首次安装时，
-旧版本 `kit.lock` 渲染过的路径视为本 kit 托管：自动备份旧文件后覆盖（无需 `--force`）；
-同版本重装仍保护手改（`E_CONFLICT`）。实现见 `src/kit.ts` 的 `ownedFromPreviousVersions`。
+kit `files` 落到宿主目录（如 `~/.config/opencode/agents/dia-slice-worker.md`）。升级 / 回滚 / 同版本刷新时，
+若当前内容匹配本 kit 任一版本 `kit.lock` 的记录 → 视为 dia 托管，自动备份后覆盖（无需 `--force`）；
+用户手改过的内容（哈希不匹配任何记录）仍 `E_CONFLICT`，`--force` 可覆盖并备份。实现见 `src/kit.ts` 的 `ownedManagedPaths`。
 
 ## 宿主差异
 

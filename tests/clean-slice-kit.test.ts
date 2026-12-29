@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as kit from "../src/kit.ts";
@@ -8,12 +8,14 @@ const KIT_DIR = join(import.meta.dir, "..", "kits", "clean-slice");
 const SAVED: Record<string, string | undefined> = {};
 const KEYS = ["DIA_HOME", "DIA_ROOT", "DIA_DATA_DIR", "DIA_INSTALL_DIR"];
 let home = "";
+let dataRoot = "";
 
 beforeAll(() => {
   for (const k of KEYS) SAVED[k] = process.env[k];
   home = mkdtempSync(join(tmpdir(), "dia-clean-slice-home-"));
+  dataRoot = mkdtempSync(join(tmpdir(), "dia-clean-slice-data-"));
   process.env.DIA_HOME = home;
-  process.env.DIA_ROOT = mkdtempSync(join(tmpdir(), "dia-clean-slice-data-"));
+  process.env.DIA_ROOT = dataRoot;
   delete process.env.DIA_DATA_DIR;
   delete process.env.DIA_INSTALL_DIR;
 });
@@ -23,7 +25,31 @@ afterAll(() => {
     if (SAVED[k] === undefined) delete process.env[k];
     else process.env[k] = SAVED[k];
   }
+  rmSync(home, { recursive: true, force: true });
+  rmSync(dataRoot, { recursive: true, force: true });
 });
+
+function makeFilePathKit(id: string, version: string, content: string, to = "~/.config/opencode/agents/up-w.md"): string {
+  const dir = mkdtempSync(join(tmpdir(), "dia-up-kit-"));
+  mkdirSync(join(dir, "agents"), { recursive: true });
+  writeFileSync(join(dir, "agents", "w.md"), content);
+  writeFileSync(join(dir, "dia.json"), JSON.stringify({
+    schema: 1, kind: "kit", id, version,
+    files: [{ from: "agents/w.md", to }],
+  }));
+  return dir;
+}
+
+function backupContents(): { path: string; text: string }[] {
+  const root = join(dataRoot, "backups");
+  if (!existsSync(root)) return [];
+  const out: { path: string; text: string }[] = [];
+  for (const rel of readdirSync(root, { recursive: true }).map(String)) {
+    const p = join(root, rel);
+    try { if (lstatSync(p).isFile()) out.push({ path: p, text: readFileSync(p, "utf8") }); } catch { /* dir */ }
+  }
+  return out;
+}
 
 describe("clean-slice kit", () => {
   test("清单 / worker / skill 基本约束", () => {
@@ -70,32 +96,60 @@ describe("clean-slice kit", () => {
     expect(kit.installed().find((k) => k.id === "clean-slice")?.tags).toContain("clean-slice");
   });
 
-  test("kit 升级：旧版渲染过的 file 归自家托管，可备份后覆盖；同版本手改仍冲突", () => {
-    const mk = (version: string, content: string) => {
-      const dir = mkdtempSync(join(tmpdir(), "dia-up-kit-"));
-      mkdirSync(join(dir, "agents"), { recursive: true });
-      writeFileSync(join(dir, "agents", "w.md"), content);
-      writeFileSync(join(dir, "dia.json"), JSON.stringify({
-        schema: 1, kind: "kit", id: "up-k", version,
-        files: [{ from: "agents/w.md", to: "~/.config/opencode/agents/up-w.md" }],
-      }));
-      return dir;
-    };
+  test("kit 升级：备份旧内容后覆盖；dry-run 不写；remove 不再误报 skipped", () => {
     const dest = join(home, ".config/opencode/agents/up-w.md");
-
-    kit.install(mk("0.1.0", "v1\n"));
+    kit.install(makeFilePathKit("up-k", "0.1.0", "v1\n"));
     expect(readFileSync(dest, "utf8")).toBe("v1\n");
 
+    // dry-run 升级：不写盘、不产生备份
+    const backupsBefore = backupContents().length;
+    const dry = kit.install(makeFilePathKit("up-k", "0.2.0", "v2\n"), { dryRun: true });
+    expect(dry.rendered.length).toBeGreaterThan(0);
+    expect(readFileSync(dest, "utf8")).toBe("v1\n");
+    expect(backupContents().length).toBe(backupsBefore);
+
     // 版本 bump 后内容变化：无需 --force，自动备份旧文件再覆盖
-    const r2 = kit.install(mk("0.2.0", "v2\n"));
+    const r2 = kit.install(makeFilePathKit("up-k", "0.2.0", "v2\n"));
     expect(r2.changed).toBe(true);
     expect(readFileSync(dest, "utf8")).toBe("v2\n");
-    const backups = readdirSync(join(process.env.DIA_ROOT!, "backups"), { recursive: true }).map(String);
-    expect(backups.some((p) => p.endsWith("up-w.md"))).toBe(true);
+    expect(backupContents().some((b) => b.text === "v1\n")).toBe(true);
     expect(kit.verify("up-k").ok).toBe(true);
 
-    // 同版本重装不把用户手改当托管：仍拒绝覆盖
+    // remove：升级后多版本 lock 不再把旧 sha 误报 skipped
+    const rm = kit.remove("up-k");
+    expect(rm.skipped).toEqual([]);
+    expect(rm.removed).toContain(dest);
+    expect(existsSync(dest)).toBe(false);
+  });
+
+  test("kit 回滚 / 同版本内容刷新 / 手改保护 / --force", () => {
+    const dest = join(home, ".config/opencode/agents/up-w.md");
+    // 回滚：0.2.0 之后重新装回 0.1.0（当前内容匹配新版 lock → 托管）
+    kit.install(makeFilePathKit("up-k", "0.2.0", "v2\n"));
+    kit.install(makeFilePathKit("up-k", "0.1.0", "v1\n"));
+    expect(readFileSync(dest, "utf8")).toBe("v1\n");
+    expect(kit.verify("up-k", "0.1.0").ok).toBe(true);
+
+    // 同版本内容变化（未 bump）：旧内容匹配当前 lock → 允许备份后刷新
+    kit.install(makeFilePathKit("up-k", "0.1.0", "v1b\n"));
+    expect(readFileSync(dest, "utf8")).toBe("v1b\n");
+
+    // 用户手改内容不匹配任何 lock 记录 → 拒绝覆盖；--force 才覆盖并备份手改内容
     writeFileSync(dest, "hand-edited\n");
-    expect(() => kit.install(mk("0.2.0", "v2\n"))).toThrow(/E_CONFLICT/);
+    expect(() => kit.install(makeFilePathKit("up-k", "0.1.0", "v1b\n"))).toThrow(/E_CONFLICT/);
+    expect(() => kit.install(makeFilePathKit("up-k", "0.1.0", "v1c\n"), { force: true })).not.toThrow();
+    expect(readFileSync(dest, "utf8")).toBe("v1c\n");
+    expect(backupContents().some((b) => b.text === "hand-edited\n")).toBe(true);
+    expect(kit.remove("up-k").skipped).toEqual([]);
+  });
+
+  test("跨 kit 同路径冲突：不会被别的 kit 的旧 lock 当成托管", () => {
+    const dest = join(home, ".config/opencode/agents/shared-w.md");
+    kit.install(makeFilePathKit("cross-a", "0.1.0", "A\n", "~/.config/opencode/agents/shared-w.md"));
+    expect(readFileSync(dest, "utf8")).toBe("A\n");
+    expect(() => kit.install(makeFilePathKit("cross-b", "0.1.0", "B\n", "~/.config/opencode/agents/shared-w.md")))
+      .toThrow(/E_CONFLICT/);
+    expect(readFileSync(dest, "utf8")).toBe("A\n");
+    expect(kit.list().some((k) => k.id === "cross-b")).toBe(false);
   });
 });

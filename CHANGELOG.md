@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+（暂无）
+
+## 0.10.0 — 2026-12-29
+
 ### feat(kit): clean-slice kit（通用切片委托 + 默认团队协议）
 
 - 新增内置 kit `kits/clean-slice@0.1.0`：最小 `dia-slice-worker` subagent agent（无 persona 规则）+

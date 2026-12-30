@@ -218,7 +218,7 @@ flowchart LR
 
 ## [D10] 实验方案（先验证再全面实现）
 
-> **执行状态（2026-12-30）**：E1 协议机制通过、性能无法判定（n=1 合成任务，墙钟含跨轮等待）；E3 persistent 伺服全链路通过；E2 待 Phase 1 实现后验收。结果与数据：`experiments/multi-agent-collab/RESULTS.md`（任务 `experiments/multi-agent-collab/task/`）。
+> **执行状态（2026-12-30）**：E1 协议机制通过、性能无法判定（n=1 合成任务，墙钟含跨轮等待）；E3 persistent 伺服全链路通过；**E2 无 persona 默认行为通过**（dia 0.11.0 隔离环境冒烟）。结果与数据：`experiments/multi-agent-collab/RESULTS.md`（任务 `experiments/multi-agent-collab/task/`）。
 
 ### E1：多 worktree 并行写 + 合并后验收（主实验，需要）
 

@@ -47,8 +47,17 @@
 - 附带发现：cancel 会给该子会话投递一条取消通知（worker 可能把它误读成「子会话结束就取消」）；**判定以 lead 侧时间线为准**（idle → 仍 200 → cancel 后才死）。
 - 清理：实验用 38123/38124 均已停止、端口 free。
 
-## 3. 待办 / 下一步
+## 3. E2：无 persona 默认行为（dia 0.11.0，隔离环境）
+
+隔离环境（`mktemp` 临时目录；`DIA_HOME`/`DIA_ROOT`/`XDG_CONFIG_HOME` 全部指向 temp；`DIA_COLLAB_AUTO=1`）：
+
+1. `dia postinstall` → 输出 `postinstall: collab kit=clean-slice@0.2.0 instructions=written`（同时装 dia-msg）；
+2. 文件落盘：`<temp>/.config/opencode/agents/dia-slice-worker.md` + `dia-verifier.md`；skills 软链（clean-slice/swarm/integration）；`<temp>/.config/opencode/AGENTS.md` 含 `dia-managed:default-behavior` 块（begin/end 两 marker）；
+3. `HOME=<temp> XDG_CONFIG_HOME=<temp>/.config opencode --standalone debug agents` → agents 含 `dia-slice-worker`、`dia-verifier`（无 persona）。
+
+结论：**通过**（无 persona 仅装 dia，默认行为在宿主可见可加载；不改 `default_agent`）。真实机（dia 0.11.0 + yan persona 0.1.0+g6b41199）复核：`dia doctor` 的 `default-behavior` ✓（clean-slice@0.2.0 · AGENTS.md）、`kit:clean-slice@0.2.0` ✓、`persona.render` 无 drift。
+
+## 4. 待办 / 下一步
 
 - E1 未覆盖：真实仓库（hummus）依赖安装到多 worktree 的成本、失败注入（冲突/语义冲突归因）、并发上限。
-- E2（无 persona 默认行为）→ Phase 1（dia 内置自举 + 受管 instructions 块）完成后按设计 §10 验收。
-- 建议：Phase 1 实现后，在真实 hummus 小任务上跑一次 Arm B 可选复验（记录 worktree install 成本）。
+- 建议：在真实 hummus 小任务上跑一次 Arm B 可选复验（记录 worktree install 成本）；dabo 侧按其节奏另行调整（本轮暂缓）。

@@ -10,6 +10,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as persona from "./persona.ts";
 import * as defaultMsg from "./default-msg.ts";
+import * as defaultCollab from "./default-collab.ts";
 import * as kit from "./kit.ts";
 import * as scope from "./scope.ts";
 import * as active from "./active.ts";
@@ -409,6 +410,22 @@ function bootstrapCheck(): Check {
   return { name: "bootstrap", status: "ok", detail: `内置能力已装配（pkg=${pkg}，kit=${stamp.kit ?? "-"}）` };
 }
 
+function defaultBehaviorCheck(): Check {
+  let st: defaultCollab.CollabStatus;
+  try { st = defaultCollab.status(); } catch (e: any) {
+    return { name: "default-behavior", status: "warn", detail: `状态读取失败：${e?.message || e}；修复：dia postinstall` };
+  }
+  if (st.kit_installed && st.instructions_installed) {
+    return { name: "default-behavior", status: "ok", detail: `clean-slice@${st.kit_installed} · ${st.instructions_path}` };
+  }
+  if (!st.auto) return { name: "default-behavior", status: "ok", detail: "非默认数据根（跳过）" };
+  return {
+    name: "default-behavior",
+    status: "warn",
+    detail: `默认协作行为未装配（kit=${st.kit_installed ?? "未装"}，instructions=${st.instructions_installed ? "已写" : "缺失"}）；修复：dia postinstall`,
+  };
+}
+
 function describeStale(st: IndexStatus): string {
   const diff = st.added + st.removed + st.changed;
   const parts = [st.added ? `新增 ${st.added}` : "", st.removed ? `删除 ${st.removed}` : "", st.changed ? `修改 ${st.changed}` : ""].filter(Boolean);
@@ -738,6 +755,7 @@ export async function run(opts: { persona?: string; core?: boolean } = {}): Prom
   });
   checks.push(installShadowCheck());
   checks.push(bootstrapCheck());
+  checks.push(defaultBehaviorCheck());
   checks.push(jobRootCheck());
   checks.push(jobCopyCheck());
   checks.push(jobHealthCheck());

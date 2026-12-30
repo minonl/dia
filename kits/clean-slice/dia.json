@@ -2,9 +2,9 @@
   "schema": 1,
   "kind": "kit",
   "id": "clean-slice",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "root": ".",
-  "tags": ["clean-slice", "subagent", "delegation", "team", "worker"],
+  "tags": ["clean-slice", "subagent", "delegation", "team", "worker", "swarm", "integration", "verifier"],
   "knowledge": ["knowledge"],
   "skills": [
     {
@@ -24,12 +24,52 @@
       "name": "clean-slice",
       "mode": "link",
       "to": "~/.dsh/skills/clean-slice"
+    },
+    {
+      "from": "skills/swarm",
+      "name": "swarm",
+      "mode": "link",
+      "to": "~/.config/opencode/skill/swarm"
+    },
+    {
+      "from": "skills/swarm",
+      "name": "swarm",
+      "mode": "link",
+      "to": "~/.agents/skills/swarm"
+    },
+    {
+      "from": "skills/swarm",
+      "name": "swarm",
+      "mode": "link",
+      "to": "~/.dsh/skills/swarm"
+    },
+    {
+      "from": "skills/integration",
+      "name": "integration",
+      "mode": "link",
+      "to": "~/.config/opencode/skill/integration"
+    },
+    {
+      "from": "skills/integration",
+      "name": "integration",
+      "mode": "link",
+      "to": "~/.agents/skills/integration"
+    },
+    {
+      "from": "skills/integration",
+      "name": "integration",
+      "mode": "link",
+      "to": "~/.dsh/skills/integration"
     }
   ],
   "files": [
     {
       "from": "agents/dia-slice-worker.md",
       "to": "~/.config/opencode/agents/dia-slice-worker.md"
+    },
+    {
+      "from": "agents/dia-verifier.md",
+      "to": "~/.config/opencode/agents/dia-verifier.md"
     }
   ],
   "requires": { "dia": ">=0.10.0" }

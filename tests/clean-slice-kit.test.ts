@@ -56,23 +56,65 @@ describe("clean-slice kit", () => {
     const m = JSON.parse(readFileSync(join(KIT_DIR, "dia.json"), "utf8"));
     expect(m.kind).toBe("kit");
     expect(m.id).toBe("clean-slice");
-    expect(m.version).toMatch(/^\d+\.\d+\.\d+$/);
+    expect(m.version).toBe("0.2.0");
     expect(m.tags).toContain("clean-slice");
     expect(m.files).toContainEqual(expect.objectContaining({
       from: "agents/dia-slice-worker.md",
       to: "~/.config/opencode/agents/dia-slice-worker.md",
     }));
+    expect(m.files).toContainEqual(expect.objectContaining({
+      from: "agents/dia-verifier.md",
+      to: "~/.config/opencode/agents/dia-verifier.md",
+    }));
+    for (const name of ["swarm", "integration"]) {
+      for (const dest of [
+        `~/.config/opencode/skill/${name}`,
+        `~/.agents/skills/${name}`,
+        `~/.dsh/skills/${name}`,
+      ]) {
+        expect(m.skills).toContainEqual(expect.objectContaining({
+          from: `skills/${name}`,
+          mode: "link",
+          to: dest,
+        }));
+      }
+    }
 
     const worker = readFileSync(join(KIT_DIR, "agents", "dia-slice-worker.md"), "utf8");
     expect(worker.startsWith("---\n")).toBe(true);
     expect(worker).toMatch(/\nmode: subagent\n/);
     expect(worker).toContain("不要 spawn 其他 agent");
+    expect(worker).toContain("commit 只在 brief 明确要求时做");
     // 最小 prompt：不带 persona 规则/领域知识
     expect(Buffer.byteLength(worker, "utf8")).toBeLessThan(1200);
 
+    const verifier = readFileSync(join(KIT_DIR, "agents", "dia-verifier.md"), "utf8");
+    expect(verifier.startsWith("---\n")).toBe(true);
+    expect(verifier).toMatch(/\nmode: subagent\n/);
+    expect(verifier).toMatch(/action: edit\s+resource: "\*"\s+effect: deny/);
+    for (const needle of ["只读", "不读", "结论转述", "/tmp", "通过", "不通过", "无法判定", "evidence", "uncovered"]) {
+      expect(verifier).toContain(needle);
+    }
+
     const skill = readFileSync(join(KIT_DIR, "skills", "clean-slice", "SKILL.md"), "utf8");
-    for (const needle of ["dia-slice-worker", "brief 四件套", "solo:", "总-分校验", "无法判定", "写域"]) {
+    for (const needle of [
+      "dia-slice-worker", "brief 四件套", "solo:", "总-分校验", "无法判定", "写域",
+      "跨 worktree 并行写允许", "同一 worktree 内单写者", "dia-verifier", "persistent", "swarm", "integration",
+    ]) {
       expect(skill).toContain(needle);
+    }
+    expect(skill).not.toContain("并行只能发生读");
+
+    const swarmSkill = readFileSync(join(KIT_DIR, "skills", "swarm", "SKILL.md"), "utf8");
+    expect(swarmSkill).toMatch(/^---\nname: swarm\n/);
+    for (const needle of ["Frame", "Fan out", "Aggregate", "Report", "done predicate", "partition", "race", "mixed", "SHA", "gap", "gap ≠ pass"]) {
+      expect(swarmSkill).toContain(needle);
+    }
+
+    const integrationSkill = readFileSync(join(KIT_DIR, "skills", "integration", "SKILL.md"), "utf8");
+    expect(integrationSkill).toMatch(/^---\nname: integration\n/);
+    for (const needle of ["唯一 lander", "merge", "cherry-pick", "组合树", "fail-closed", "bisect", "dia-verifier", "dia wt clean", "persistent"]) {
+      expect(integrationSkill).toContain(needle);
     }
   });
 
@@ -84,11 +126,17 @@ describe("clean-slice kit", () => {
     const workerPath = join(home, ".config/opencode/agents/dia-slice-worker.md");
     expect(existsSync(workerPath)).toBe(true);
     expect(readFileSync(workerPath, "utf8")).toContain("mode: subagent");
+    const verifierPath = join(home, ".config/opencode/agents/dia-verifier.md");
+    expect(existsSync(verifierPath)).toBe(true);
+    expect(readFileSync(verifierPath, "utf8")).toContain("mode: subagent");
+    expect(readFileSync(verifierPath, "utf8")).toContain("effect: deny");
 
-    for (const dest of ["~/.config/opencode/skill/clean-slice", "~/.agents/skills/clean-slice", "~/.dsh/skills/clean-slice"]) {
-      const p = join(home, dest.slice(2));
-      expect(lstatSync(p).isSymbolicLink()).toBe(true);
-      expect(existsSync(join(p, "SKILL.md"))).toBe(true);
+    for (const name of ["clean-slice", "swarm", "integration"]) {
+      for (const dest of [`~/.config/opencode/skill/${name}`, `~/.agents/skills/${name}`, `~/.dsh/skills/${name}`]) {
+        const p = join(home, dest.slice(2));
+        expect(lstatSync(p).isSymbolicLink()).toBe(true);
+        expect(existsSync(join(p, "SKILL.md"))).toBe(true);
+      }
     }
 
     expect(kit.verify("clean-slice").ok).toBe(true);

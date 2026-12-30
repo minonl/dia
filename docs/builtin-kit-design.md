@@ -56,6 +56,9 @@
 - `dia update` 文案统一成「npm/bun 全局升级」，不再引导 `bash install.sh`
 - 若未来出现第二个内置 kit：抽 `builtin kits` 注册表，避免每加一个都改 `default-msg`
 
+> 2026-12-30 补：第二个内置 kit 已落地——`clean-slice`（默认协作行为自举，见 [clean-slice-kit.md](clean-slice-kit.md)）；
+> 当前由独立的 `src/default-collab.ts` 自举，统一 `builtin kits` 注册表仍未抽。
+
 ## 6. 判据
 
 ```bash

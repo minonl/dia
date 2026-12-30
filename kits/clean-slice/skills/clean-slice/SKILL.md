@@ -1,17 +1,17 @@
 ---
 name: clean-slice
-description: clean-slice 默认委托协议——非只读/非微小改动默认切小片、每片派 fresh dia-slice-worker；lead 必须总-分校验后才推进/收口；solo 必须显式标例外。Use when 任何实现/修改/排查任务要开工、拆子任务、派 subagent，或想「自己顺手做完」时。
+description: clean-slice 默认委托协议——非只读/非微小改动默认切小片、每片派 fresh dia-slice-worker；跨 worktree 并行写须写域不相交；lead 必须总-分校验后才推进/收口；solo 必须显式标例外。Use when 任何实现/修改/排查任务要开工、拆子任务、派 subagent，或想「自己顺手做完」时。
 ---
 
 # clean-slice —— 默认切片委托协议
 
-> 这是 dia 的通用团队基座：只放协议与最小 worker 定义，**不带 persona 人设、领域规则或知识**。
-> 领域特化角色（只读验收员、规划/对抗等）留在各自 persona；通用实现默认用本协议。
+> 这是 dia 的通用团队基座：只放协议与最小 worker/verifier 定义，**不带 persona 人设、领域规则或知识**。
+> 并行 fan-out 用 `swarm`，合并后统一验收用 `integration`，独立验收用通用 `dia-verifier`。
 
 ## 1. 默认委托（硬规则）
 
 **除下面三种例外，lead 不得亲自完成主体实现**：必须先切小片，每片 spawn 一个 fresh worker
-（opencode 用 `subagent` 工具指定 `dia-slice-worker`；没有按名 subagent 的宿主按 §5 降级）。
+（opencode 用 `subagent` 工具指定 `dia-slice-worker`；没有按名 subagent 的宿主按 §6 降级）。
 
 | 例外 | 判定 | solo 标记示例 |
 |---|---|---|
@@ -35,7 +35,9 @@ description: clean-slice 默认委托协议——非只读/非微小改动默认
    - **验收判据**：能执行的命令，或明确可检查的结果；
    - **写域**：允许改的文件/目录；越界不做。
 4. **不预载规则/角色**：不要给 worker 灌全局规则、人设或大段知识；只给 brief 和它指向的文件。
-5. **写域互斥**：并行只能发生读；同一时刻只有一个写者；多片写域不重叠；越界发现交回 lead。
+5. **写域与并行**：**同一 worktree 内单写者；跨 worktree 并行写允许**（每片独立 worktree + 独立分支 +
+   写域文件级不相交；共享文件 barrel/index、`package.json`、lockfile、`tsconfig*.json`、公共配置
+   归 lead 或串行尾片；合并后统一验收；细则见 `swarm` 与 `integration` skill）。越界发现交回 lead。
 6. **最多两轮**：未通过按判据返工或收缩；不无限重试，不自行扩大范围。
 7. worker 返回固定四项：改了什么 / 验证（命令 + 结果/退出码）/ 旁支或阻塞 / 未完成项。
 
@@ -52,24 +54,36 @@ worker 报成功、说「测试通过」或结果看似正向时，**lead 必须
 **防止「结果正向就继续推」**：worker 的汇报是线索，不是验收结论；不读 diff、不复跑判据就继续，
 视为绕过总-分校验。
 
-## 4. 何时用 persona 特化角色
+## 4. 独立验收（通用 dia-verifier）
 
-- 需要**独立只读复跑 / 证据审计 / 三态结论** → 用 persona 提供的独立验收员（若存在；只读，不复用实现者结论）。
-- 需要**grill / 规划 / 对抗性反驳 / 专门工具链** → 用 persona 提供的 planner / redteam / 领域角色（若存在）。
-- 通用实现切片默认 `dia-slice-worker`；不要把带 persona 规则摘要的角色当通用 worker（会退回 role-team 成本）。
+- **通用 `dia-verifier`**：只读独立验收员（`mode: subagent`，edit deny），证据敏感 / 高风险时由 lead 挂起，
+  在合并树 / code-ready SHA 独立复跑判据；输出三态 JSON（`通过|不通过|无法判定` + evidence + uncovered）。
+- verifier 不预载 persona 规则，只拿精确 SHA + 验收方法；不接受实现者结论转述。
+- **worker 不得自签**；verifier 是可选加强，不替代 lead 的总-分校验。
+- persona 若另有规划 / 对抗 / 领域特化角色（若存在）可自行选用；通用实现切片默认 `dia-slice-worker`，
+  不要把带 persona 规则摘要的角色当通用 worker（会退回 role-team 成本）。
 
-## 5. 宿主差异
+## 5. opencode 2.7：判据与 persistent 伺服
 
-- **opencode**：kit 把 `dia-slice-worker` 装到 `~/.config/opencode/agents/dia-slice-worker.md`
-  （`mode: subagent`），可直接按名 spawn。
+- **判据命令用同步或非 persistent 后台**：子会话会等非 persistent 后台工作完成才汇报（防「没跑完就报成功」）。
+- **只有「之后还要用」的验收伺服才 `persistent: true`**（dev / preview / mock / storybook 等）：
+  brief 由 lead 指定端口；worker 回报 `{url, port, pid, 停法}`；lead 验收后收尾停掉。
+- **Job API**（experimental）：`GET /api/experimental/job?sessionID=…&descendants=true` 列活跃 job
+  （含 `persistent` 标记）；`POST /api/experimental/job/{id}/cancel` 取消。lead 收尾核查 + 清理。
+
+## 6. 宿主差异
+
+- **opencode**：kit 把 `dia-slice-worker` 与 `dia-verifier` 装到 `~/.config/opencode/agents/`
+  （均 `mode: subagent`），可直接按名 spawn。
 - **无按名 subagent 的宿主**（如 dsh 没有对应模板 / 无子会话能力）：仍按本协议执行——
   有子会话工具就把 worker 约束原样放进 prompt；没有则 `solo:E3 <原因>`，并照 §3 自检自证。
 - kit 只提供通用协议；项目/领域规则以 persona 知识为准（brief 里给路径，worker 自读）。
 
-## 6. 反模式（禁止）
+## 7. 反模式（禁止）
 
 - 结果正向就继续推进 / 不核对就转述 worker 结论；
 - 给 worker 预载一堆角色规则、全局规则或大段知识（成本 2–4× 而质量无增益）；
 - 让实现者自己给自己签验收；
 - 滥用 E1/E2 例外把多文件任务当成 solo；
 - 递归 spawn（worker 再派 worker）。
+- 把写域相交或共享文件当并行写；用 persistent 跑判据命令；忽略 persistent 伺服收尾。

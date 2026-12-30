@@ -19,12 +19,12 @@
 - [架构：框架 / 场景入口 / kit](https://github.com/minonl/dia/blob/main/docs/architecture.md): 本文回答一个问题：什么该留在 dabo-agent，什么该抽到独立框架。
 - [内置能力的分层：dia-msg 不该让用户「装」](https://github.com/minonl/dia/blob/main/docs/builtin-kit-design.md): 日期：2026-11-09 ｜ 状态：实现中（P0 已合，P1 本文档） ｜ 触发：用户质疑「dia 是命令入口，为什么内置的还要单独装？dia-msg 都算内置」
 - [缓存治理（`~/.dia/cache`）](https://github.com/minonl/dia/blob/main/docs/cache.md): 2026-11-18 定口径。回答三件事：cache 里是什么、什么时候可以删、什么不能靠 cache 留。
-- [clean-slice kit：通用切片委托（worker + 默认团队协议）](https://github.com/minonl/dia/blob/main/docs/clean-slice-kit.md): 日期：2026-12-29 ｜ 状态：实现（kit clean-slice@0.1.0） ｜ 归属：dia 内置 kit（kits/clean-slice/）
+- [clean-slice kit：通用切片委托（worker + 默认团队协议）](https://github.com/minonl/dia/blob/main/docs/clean-slice-kit.md): 日期：2026-12-29（v0.2.0 / dia 默认自举更新 2026-12-30） ｜ 状态：实现（kit clean-slice@0.2.0；dia 默认自举 2026-12-30） ｜ 归属：dia 内置 kit（kits/clean-slice/）
 - [dia CLI 词表（动作规范）](https://github.com/minonl/dia/blob/main/docs/cli.md): 原则：动作成对、名词分层、不混轴。
 - [外部依赖索引与原始记录维护（2026-10）](https://github.com/minonl/dia/blob/main/docs/dependency-registry.md): 回答两件事：依赖怎么登记/验证/淘汰，原始记录怎么保留/重建/删除。
 - [生态与组合：可复用性调研（2026-10）](https://github.com/minonl/dia/blob/main/docs/ecosystem-integration.md): 问题：dia 的包和集成面应该长什么样，才能同时服务 opencode / dsh（未来 OpenClaw/Hermes/Pi）？
 - [生态定位：我们落在哪，接谁、不接谁](https://github.com/minonl/dia/blob/main/docs/ecosystem-positioning.md): 一句话：dia 不做通道、不做运行时、不做记忆产品；dia 做"进化的控制面"——观测、审计、基准、门禁。
-- [用户入口：人在哪进，agent 叫什么](https://github.com/minonl/dia/blob/main/docs/entrypoints.md): 一句话：入口仍是 opencode/dsh（和 yan 一样），但 agent 名是 dabo，不是 dia；dia 是控制面命令，不是人格。
+- [用户入口：人在哪进，agent 叫什么](https://github.com/minonl/dia/blob/main/docs/entrypoints.md): 一句话：入口仍是 opencode/dsh（和 yan 一样）；dia 是控制面命令，不是人格；persona agent 名是 dabo / yan（可选）——2026-12-30 起 dia 自带默认协作行为，不装 persona 也能干活。
 - [进化：dia 的第一性定位](https://github.com/minonl/dia/blob/main/docs/evolution-process.md): 本文不是功能清单，是过程定义。
 - [宿主控制面：黑盒边界与内部 seam（2026-10）](https://github.com/minonl/dia/blob/main/docs/host-control-surface.md): 问题：把 opencode（含 v2）与 dsh 当"黑盒宿主"时，我们能在哪些边界上控制它们？
 - [安装防呆：脚本安装不许抢走 npm 全局安装](https://github.com/minonl/dia/blob/main/docs/install-guard-design.md): 日期：2026-11-06 ｜ 状态：已退役（2026-11-09：install.sh 删除，安装只走 npm） ｜ 触发：同一台 Linux 机器 3 次出现 ~/.local/bin/dia 被指回脚本安装
@@ -108,6 +108,7 @@
 - [本地开发与 Verdaccio：免发布验证 dia 包](https://github.com/minonl/dia/blob/main/docs/design/local-dev-verdaccio.md): 状态：设计稿（2026-12-23，designed；未改动本机全局配置）。目标：改 dia 代码时不用等 npm 发布/GitHub PR 才能验证个人 @minonl/dia 包，
 - [dia msg 重新设计：从「能发」到「可证送达、可复盘」](https://github.com/minonl/dia/blob/main/docs/design/msg-reliability-redesign.md): 日期：2026-11-10 ｜ 状态：P0–P3 已实现（dsh 插件：包 + 安装器 + dump-config 校验；真机 dsh 启动未实跑） ｜ 触发：用户实测「对方在处理完等我回复时，完全没收到我们消息的迹象」；团队三角色复核（现状口径 / 传输层 / 指标与测试）
 - [dia msg 语义 v2（设计草案 · 2026-12-04）](https://github.com/minonl/dia/blob/main/docs/design/msg-semantics-v2.md): 触发：2026-12-04 用户报「回执照像草稿 / 对方要等我再发一句话才处理」。
+- [多 agent 协作通用化：dia 默认行为 + persona 特化（设计）](https://github.com/minonl/dia/blob/main/docs/design/multi-agent-collab.md): 日期：2026-12-30 ｜ 状态：in-progress（2026-12-30 用户已确认；Phase 0 实验完成、Phase 1 实现中） ｜ 归属：dia core / 内置能力
 - [固定席位 + 上下文亲和（M2 设计）](https://github.com/minonl/dia/blob/main/docs/design/seat-scheduling-m2.md): 状态：M2a 已实现（2026-11-09）：dia graph --next --seats N｜src/seats.ts
 - [任务工作台（workbench）：长任务跨会话管理](https://github.com/minonl/dia/blob/main/docs/design/workbench.md): 状态：设计 v2 已评审 · M0–M4 已实现并完成本机验收（待 MR；github.com 恢复后推送）｜2026-11-18
 

@@ -21,6 +21,7 @@ import { wbCli, beatCli } from "./wb-cli.ts";
 import { routeMsgRetry, routeMsgSend, routeGroupCli } from "./route-cli.ts";
 import { buildNext } from "../../../src/graph-next.ts";
 import * as defaultMsg from "../../../src/default-msg.ts";
+import * as defaultCollab from "../../../src/default-collab.ts";
 import * as msgEvents from "../../../src/msg-events.ts";
 import * as msgImport from "../../../src/msg-import.ts";
 import * as msgDsh from "../../../src/msg-dsh.ts";
@@ -2569,6 +2570,17 @@ export async function main(rawArgv: string[]): Promise<number> {
       }
     } catch (e: any) {
       if (!quiet) err(`postinstall: 跳过（${e?.message || e}）`);
+    }
+    // 默认协作行为自举：内置 clean-slice kit + opencode instructions 受管块；永不使 postinstall 失败。
+    try {
+      const cr = defaultCollab.ensure({ force: true });
+      if (!quiet) {
+        out(cr.ok
+          ? `postinstall: collab kit=${cr.kit} instructions=${cr.instructions}${cr.reason ? `（${cr.reason}）` : ""}`
+          : `postinstall: collab skipped（${cr.reason}）`);
+      }
+    } catch (e: any) {
+      if (!quiet) err(`postinstall: collab skipped（${e?.message || e}）`);
     }
     // 升级迁移：dia 升级可能改变「期望字节」（如 agent md 末尾追加 dia 能力索引块）。
     // 不重渲染的话，用户装完第一次 `dia persona render <id> --check` / `verify` 就是红的；

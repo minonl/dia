@@ -5,6 +5,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { execFileSync } from "node:child_process";
 import * as kit from "./kit.ts";
 import * as defaultMsg from "./default-msg.ts";
+import * as defaultCollab from "./default-collab.ts";
 import * as config from "./config.ts";
 import * as active from "./active.ts";
 import { parseJsonc, setTopLevelKey } from "./jsonc.ts";
@@ -515,6 +516,8 @@ export function install(from: string, opts: { ref?: string; host?: string; home?
 
     // 默认能力包（dia-msg）：不阻断 persona 安装；显式 capabilities.msg=false 或用户 disable 时跳过。
     const msgKit = defaultMsg.ensureForPersona(m.id, m.capabilities);
+    // 默认协作行为自举（clean-slice kit + instructions 受管块）：失败不影响 persona 安装。
+    try { defaultCollab.ensure(); } catch { /* 忽略自举失败 */ }
 
     const hash = reuseTarget && existingTargetLock?.hash ? existingTargetLock.hash : (stagingHashState ?? hashTree(target));
     const renderedHashes: Record<string, string> = {};
@@ -1274,6 +1277,8 @@ export function render(id: string, opts: { host?: string; home?: string; check?:
 
   // persona 自带内容（skills/bin 软链）也要重渲染：切版本后软链可能仍指旧槽位，而内容相同 → 曾漏判
   const msgKit = defaultMsg.ensureForPersona(id, m.capabilities);
+  // 默认协作行为自举：失败不影响渲染。
+  try { defaultCollab.ensure(); } catch { /* 忽略自举失败 */ }
   const backups: string[] = [];
   if (drift.length) {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");

@@ -671,7 +671,7 @@ async function personaChecks(id: string, prefix: string, shared: Map<string, { c
 }
 
 /** 已 adopt 仓的钩子是**生成副本**：dia 升级后不会自动刷新（simple-git-hooks RC 走 live guard，不受影响）。 */
-function wtHookCheck(): Check {
+export function wtHookCheck(): Check {
   const name = "wt.hook";
   try {
     const cwd = process.cwd();
@@ -679,8 +679,27 @@ function wtHookCheck(): Check {
       cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
     }).trim();
     const common = resolve(cwd, commonRaw);
-    if (!existsSync(join(common, "dia", "config.json"))) {
+    const cfgFile = join(common, "dia", "config.json");
+    if (!existsSync(cfgFile)) {
       return { name, status: "ok", detail: "当前目录未 adopt（跳过）" };
+    }
+    let cfg: any = {};
+    try { cfg = JSON.parse(readFileSync(cfgFile, "utf8")); } catch { /* 坏 config 走下方兜底 */ }
+    if (String(cfg?.hooksManager || "") === "simple-git-hooks") {
+      // 守卫经 SIMPLE_GIT_HOOKS_RC 注入（live guard：每次调用 dia wt guard，跟随 dia 版本，不存在副本过期问题）
+      const rc = join(paths.diaHome(), "hooks", "simple-git-hooks-rc.sh");
+      const rcOk = existsSync(rc) && /dia\s+wt\s+guard/.test(readFileSync(rc, "utf8"));
+      const shellCandidates = [join(home(), ".zshenv"), process.env.DIA_WT_SHELL_RC || ""].filter(Boolean);
+      const exportOk = shellCandidates.some((p) => {
+        try { return existsSync(p) && /SIMPLE_GIT_HOOKS_RC/.test(readFileSync(p, "utf8")); } catch { return false; }
+      });
+      if (rcOk && exportOk) {
+        return { name, status: "ok", detail: `simple-git-hooks → SIMPLE_GIT_HOOKS_RC 注入（live guard，跟随 dia 版本）` };
+      }
+      return {
+        name, status: "warn",
+        detail: `simple-git-hooks 守卫未生效（RC=${rcOk ? "ok" : "缺失"}，shell export=${exportOk ? "ok" : "缺失"}）；修复：dia wt adopt . --apply`,
+      };
     }
     const wt = join(paths.installDir(), "packages/wt/bin/dia-wt");
     const want = existsSync(wt)

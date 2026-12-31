@@ -62,6 +62,10 @@ export function apiEligible(
   const sid = String(rec?.session_id ?? "");
   if (!SES_RE.test(sid)) return { ok: false, reason: "E_NO_CHANNEL" };
   if (mode === "force") return { ok: true };
+  // 没有会话登记记录（host 未知）：`ses_*` 形状本身即 opencode 会话地址 → 先按 id 试 API，真实存在性
+  // 交给 200 / 404 裁决。旧逻辑判 E_NO_CHANNEL → 永远只落 mailbox（实测 ses_da21…「汉卿 开通设计 review」
+  // 订阅 75 条消息 0 送达、54 条被孤儿循环判 escalated）。
+  if (rec && rec.host === undefined) return { ok: true };
   return rec?.host === "opencode" ? { ok: true } : { ok: false, reason: "E_NO_CHANNEL" };
 }
 

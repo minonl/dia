@@ -203,7 +203,7 @@ describe("入队 ≠ 消费（#队列冻结）", () => {
 });
 
 describe("孤儿收件箱", () => {
-  test("收件会话不存在且超过宽限 → 收敛为 escalated，正文保留（不焚）", () => {
+  test("无会话记录的 ses_* 收件箱 → 现在按 id 试 opencode-api 投递（不再 E_NO_CHANNEL 判死）", () => {
     // 直接造一个「没有 session 记录」的收件箱
     const dir = join(root, "collab", "inbox", "ses_gone");
     mkdirSync(dir, { recursive: true });
@@ -220,8 +220,9 @@ describe("孤儿收件箱", () => {
     const r = run(["msg", "retry"]);
     expect(r.status).toBe(0);
     const m = readMsg("ses_gone", id);
-    expect(m.state).toBe("escalated");
-    expect(m.escalated_at).toBeTruthy();
+    expect(m.injected_at).toBeTruthy();               // 真的投出去了（fake bin ok）
+    expect(m.api_delivery?.resume).toBe(true);         // handoff → 唤醒类
+    expect(m.api_delivery?.delivery).toBe("steer");
     expect(m.body).toBe("正文必须留着");
     expect(m.burned_at).toBeUndefined();
   }, 20000);

@@ -4,6 +4,16 @@
 
 ## Unreleased
 
+### fix(msg): 无 session 登记的 ses_* 会话也能被投递/重投（修 dws-hub 订阅会话 75 条通知 0 送达）
+
+- `apiEligible`：没有会话登记记录（host 未知）的 `ses_*` 不再直接判 `E_NO_CHANNEL` → 先按 id 试
+  opencode-api（真实存在性由 200/404 裁决）；host 已登记且非 opencode（claude 等）照旧不可用。
+- `retryDue` 扫描范围 = 登记会话 ∪ 所有 `ses_*` 收件箱（旧逻辑只遍历 listSessions() ⇒ 无登记会话的消息
+  永远轮不到重试；`ses_da21…`「汉卿 开通设计 review」75 条订阅消息 0 送达、54 条被孤儿循环判 escalated）。
+- 孤儿 escalated 分支收窄为「仅 API 通道不可用（off 等）时」的兜底；auto 模式下不存在的会话由
+  API 404 → attempts 耗尽 → `exhaustMessage`（exhausted_at + 回执）明确收敛。
+- 测试：msg-api / msg-burn / msg-queue-unfreeze 断言更新 + 新增「无记录 ses_* 走 opencode-api」用例。
+
 ### fix(msg): opencode 二进制解析 + inbox PATCH 原地 promote + 准点 promote（dws-hub 通知不再 5–10 分钟才被处理）
 
 - `deliverViaApi` / `promoteInboxViaApi` 解析 `opencode` 不再依赖调用方 PATH：按 PATH → 常见安装位置

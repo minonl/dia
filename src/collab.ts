@@ -551,9 +551,11 @@ function skipWake(msg: MessageV2, transport: "tmux" | "acp", by: WakeBy): void {
 function notify(msg: MessageV2): MessageV2 {
   const rec = readSession(msg.to.session_id);
   const apiMode = apiChannelMode();
-  const api = apiEligible(rec, apiMode);
+  // 会话没登记（rec=null）也要能按 ses_* id 试 API —— 给 apiEligible 一个只有 session_id 的壳
+  const apiRec = rec ?? { session_id: msg.to.session_id };
+  const api = apiEligible(apiRec, apiMode);
   // 开关 off 与「本来就不够格（非 opencode / 非 ses_ id）」要能分开：前者是急停，后者是没通道
-  const apiOff = apiMode === "off" && apiEligible(rec, "auto").ok;
+  const apiOff = apiMode === "off" && apiEligible(apiRec, "auto").ok;
   const decision = wakeDecisionFor(msg);
   if (rec?.pane) {
     if (!decision.wake) skipWake(msg, "tmux", decision.by);
@@ -571,7 +573,7 @@ function notify(msg: MessageV2): MessageV2 {
     skipWake(msg, "acp", decision.by);
   }
   if (process.env.DIA_MSG_WEBHOOK_URL) return tryWebhook(msg, process.env.DIA_MSG_WEBHOOK_URL);
-  if (api.ok && rec) return tryOpencodeApi(msg, rec, decision);
+  if (api.ok) return tryOpencodeApi(msg, rec, decision);
   return mailboxOnly(msg, apiOff ? "E_API_OFF" : "E_NO_CHANNEL");
 }
 
@@ -710,7 +712,7 @@ function tryWebhook(msg: MessageV2, url: string): MessageV2 {
  *  重投沿用原消息 kind / requires_reply，不因重试被降级成排队。
  *  失败（无 server / 404 / 409 / 超时 / 输出不可信）一律回退 mailbox-only 并记 `inject.failed(E_API_*)`，
  *  与 webhook 通道的行为一致：**绝不阻断 send**。 */
-function tryOpencodeApi(msg: MessageV2, rec: SessionRecord, decision?: { wake: boolean; by: WakeBy }): MessageV2 {
+function tryOpencodeApi(msg: MessageV2, rec: SessionRecord | null, decision?: { wake: boolean; by: WakeBy }): MessageV2 {
   const attempt = (msg.attempts || 0) + 1;
   const d = decision ?? wakeDecisionFor(msg);
   const { wake, by: wakeBy } = d;
@@ -1091,8 +1093,8 @@ export function deliverApi(
   const hit = findIn(sid, id);
   if (!hit) throw new Error(`E_NOT_FOUND: ${id}`);
   const rec = readSession(sid);
-  const el = apiEligible(rec, apiChannelMode());
-  if (!el.ok || !rec) {
+  const el = apiEligible(rec ?? { session_id: sid }, apiChannelMode());   // 无登记记录也能按 ses_* id 试 API
+  if (!el.ok) {
     const code: ApiFailureCode = el.reason || "E_NO_CHANNEL";
     const attempt = (hit.msg.attempts || 0) + 1;
     const d = opts.wake !== undefined
@@ -1843,7 +1845,6 @@ export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}
   const maxAttempts = opts.max ?? 3;
   const ttlMs = opts.ttlMs ?? Number(process.env.DIA_MSG_TTL_MS || 4 * 3600_000);
   const out: { id: string; session: string; channel: string; reason?: string }[] = [];
-  const alive = new Set(listSessions().map((s) => s.session_id));
   // 队列接受 ≠ 被消费：`injected_at` 只代表「宿主收进了 inbox」（2026-12-04 实测：reply 入队 4 分钟后
   // 才被用户输入顺带物化）。两个窗口分开：
   //  · 唤醒类已成功投递：给 queueGrace（默认 10min）等 exposed 扫描/收件人消费，避免 5min 一 upkeep 就重复投；
@@ -1869,8 +1870,12 @@ export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}
     }
     return false;
   };
-  for (const rec of listSessions()) {
-    const sid = rec.session_id;
+  // 扫描范围 = 登记过的会话 ∪ 所有 ses_* 收件箱（会话没登记也不该被漏掉：
+  // 旧逻辑只遍历 listSessions() ⇒ 无登记会话的消息永远轮不到重试，ses_da21 75 条 0 送达）。
+  const scanSids = new Set<string>();
+  for (const rec of listSessions()) scanSids.add(rec.session_id);
+  for (const sid of allSessionsWithInbox()) if (SESSION_RE.test(sid)) scanSids.add(sid);
+  for (const sid of scanSids) {
     for (const f of listInboxFiles(sid)) {
       const m = readJson<MessageV2>(f);
       if (!m || skipBurned(m)) continue;
@@ -1915,11 +1920,13 @@ export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}
       out.push({ id: m.id, session: sid, channel: claimed.value.notify?.channel || "mailbox-only", reason: claimed.value.notify?.reason });
     }
   }
-  // 目标会话**没有任何记录**（收件箱没人认领）：过了宽限期仍未收敛 ⇒ 明确收敛为 escalated。
-  // 之前这里直接焚正文且不改 state（2026-12-04 实测：state=pending + 正文已删 = 僵尸消息，
-  // 发送方永远等不到人）。从未送达的消息正文必须留着（#296 同口径）。
+  // 孤儿收敛（**仅当 API 通道不可用**时才走）：auto 模式下无登记会话的消息已由上面的 scanSids 循环
+  // 重投（会话真实存在 → 正常送达；不存在 → API 404 按 attempts 预算耗尽 → exhaustMessage）。
+  // 只有 API 急停/不适用（DIA_MSG_OPENCODE_API=off 等）时，没人认领的收件箱才继续按旧口径收 escalated。
+  const alive = new Set(listSessions().map((s) => s.session_id));
   for (const sid of allSessionsWithInbox()) {
     if (!SESSION_RE.test(sid) || alive.has(sid)) continue;
+    if (apiEligible({ session_id: sid }, apiChannelMode()).ok) continue;
     for (const f of listInboxFiles(sid)) {
       const m = readJson<MessageV2>(f);
       if (!m || m.legacy || m.burned_at) continue;

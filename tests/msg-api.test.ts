@@ -29,6 +29,8 @@ describe("apiEligible", () => {
     expect(apiEligible({ host: "opencode", session_id: "ses_a" }, "auto")).toEqual({ ok: true });
     expect(apiEligible({ host: "claude", session_id: "ses_a" }, "auto")).toEqual({ ok: false, reason: "E_NO_CHANNEL" });
     expect(apiEligible(null, "auto")).toEqual({ ok: false, reason: "E_NO_CHANNEL" });
+    // 没有会话登记记录（host 未知）的 ses_* → 先按 id 试 API（真实存在性由 404 裁决），不再 E_NO_CHANNEL
+    expect(apiEligible({ session_id: "ses_a" }, "auto")).toEqual({ ok: true });
     expect(apiEligible({ host: "opencode", session_id: "track:tr-1" }, "auto")).toEqual({ ok: false, reason: "E_NO_CHANNEL" });
   });
 

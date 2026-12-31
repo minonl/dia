@@ -162,15 +162,16 @@ describe("正文即焚：超时 / 不可投递", () => {
     expect(m.burned_at).toBeUndefined();
   });
 
-  test("目标会话不存在（过宽限期）→ 收敛为 escalated，正文保留（2026-12-04 改为不焚）", () => {
-    // 没有 ses_ghost 的会话记录：这个收件箱没人读。从未送达 ⇒ 正文必须留（#296 同口径），
-    // 但状态要明确收敛（此前是「焚正文 + state 仍 pending」的僵尸消息）。
-    seed({ id: "m-ghost", sid: "ses_ghost", body: "幽灵正文", ageMs: 11 * 60_000 });
+  test("没有会话记录的 ses_* 收件箱：按 id 重投（api 通道 404 耗尽 attempts → exhausted，正文保留）", () => {
+    // 没有 ses_ghost 的会话记录不再直接判 E_NO_CHANNEL：auto 模式下按 ses_* id 试 opencode-api；
+    // 真正不存在 → 404 走 attempts 预算，耗尽后 exhaustMessage（exhausted_at + 回执），正文永不焚。
+    seed({ id: "m-ghost", sid: "ses_ghost", body: "幽灵正文", ageMs: 11 * 60_000,
+      attempts: 3, nextRetryAt: new Date(Date.now() - 1000).toISOString() });
     const r = run(["retry", "--json"]);
     expect(r.status).toBe(0);
     const m = readMsg("ses_ghost", "m-ghost");
-    expect(m.state).toBe("escalated");
-    expect(m.escalated_at).toBeTruthy();
+    expect(m.exhausted_at).toBeTruthy();
+    expect(m.exhausted_reason).toBe("attempts");
     expect(m.body).toBe("幽灵正文");
     expect(m.burned_at).toBeUndefined();
   });
@@ -193,11 +194,13 @@ describe("正文即焚：超时 / 不可投递", () => {
     expect(m.burned_at).toBeUndefined();
   });
 
-  test("完全没有会话记录（超过宽限期）→ escalated（无人认领），正文保留", () => {
+  test("完全没有会话记录：upkeep 会按 ses_* id 重投一次（不再 10min 判孤儿 escalated），正文保留", () => {
     seed({ id: "m-nobody", sid: "ses_nobody", body: "无人认领正文", ageMs: 60 * 60_000 });
-    expect(run(["upkeep", "--json"]).status).toBe(0);
+    expect(run(["upkeep", "--json"], { DIA_MSG_OPENCODE_API: "auto", DIA_MSG_API_BIN: "/nonexistent-opencode" }).status).toBe(0);
     const m = readMsg("ses_nobody", "m-nobody");
-    expect(m.state).toBe("escalated");
+    expect(m.state).toBe("pending");                 // 不再是孤儿 escalated
+    expect(m.attempts).toBeGreaterThanOrEqual(1);    // 试过 opencode-api（E_API_SPAWN）
+    expect(m.exhausted_at).toBeUndefined();
     expect(m.body).toBe("无人认领正文");
     expect(m.burned_at).toBeUndefined();
   });

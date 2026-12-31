@@ -51,6 +51,16 @@ beforeEach(() => {
   session("ses_b");
 });
 
+describe("无 session 登记的 ses_* 收件会话", () => {
+  test("不再 E_NO_CHANNEL：按 id 直接走 opencode-api（auto）", () => {
+    const r = run(["msg", "send", "--to", "ses_norecordx", "--session", "ses_s", "--subject", "无记录", "--kind", "notify"]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain("notified=opencode-api(queued)");
+    const m = readMsg("ses_norecordx", idOf(r.stdout));
+    expect(m.injected_at).toBeTruthy();
+  });
+});
+
 describe("resolveOpencodeBin", () => {
   test("DIA_MSG_API_BIN 显式优先；否则按 PATH 找可执行文件", () => {
     expect(resolveOpencodeBin({ DIA_MSG_API_BIN: "/custom/opencode", PATH: "" })).toBe("/custom/opencode");

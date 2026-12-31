@@ -14,6 +14,7 @@ describe("paths：单一数据根", () => {
     const r = run(["msg", "send", "--to", "ses_ops", "--subject", "s", "--body", "b", "--json"], {
       HOME: home,
       DIA_SESSION_ID: "ses_me",
+      DIA_MSG_OPENCODE_API: "off",   // 不发真 opencode api（PATH 里有真二进制会被 auto 命中）
       PATH: process.env.PATH || "/usr/bin:/bin",
     });
     expect(r.status).toBe(0);
@@ -31,6 +32,7 @@ describe("paths：单一数据根", () => {
       DIA_ROOT: root,
       DIA_MSG_ROOT: ignored,
       DIA_SESSION_ID: "ses_me",
+      DIA_MSG_OPENCODE_API: "off",   // 同上：隔离真实 opencode api
       PATH: process.env.PATH || "/usr/bin:/bin",
     });
     expect(r.status).toBe(0);

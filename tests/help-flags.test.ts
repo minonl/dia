@@ -44,6 +44,7 @@ function sandbox(): Sandbox {
   env.DIA_WT_REPOS_ROOT = repos;
   env.DIA_SESSION_ID = "ses_help_test";
   env.NO_COLOR = "1";
+  env.DIA_MSG_OPENCODE_API = "off";   // 沙箱不连真 opencode api（preload 的默认值没走过 HOST_ENV 白名单）
   // bun 自己的全局安装缓存也会落到 $HOME（与 dia 无关），挪出沙箱，避免污染副作用快照
   env.BUN_INSTALL = join(tmpdir(), "dia-help-bun-install");
   return { dir, env };

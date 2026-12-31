@@ -4,7 +4,20 @@
 
 ## Unreleased
 
-（暂无）
+### fix(msg): opencode 二进制解析 + inbox PATCH 原地 promote + 准点 promote（dws-hub 通知不再 5–10 分钟才被处理）
+
+- `deliverViaApi` / `promoteInboxViaApi` 解析 `opencode` 不再依赖调用方 PATH：按 PATH → 常见安装位置
+  （`~/.opencode/bin`、`~/.yan-agent/bin`）兜底、优先真二进制（跳过凭据包装器软链）。
+  修 dws-hub launchd 服务极简 PATH 下 `dia msg send` attempt=1 必 `E_API_SPAWN`（2026-12-28 起全部）→
+  只能等 5 分钟一次的 `msg-upkeep` 重试。
+- promote 改走 opencode 2.7 inbox API：`PATCH /api/session/:sid/inbox/:inboxID {"delivery":"steer"}`（原话
+  「Steering wakes session execution」）原地唤醒已入队那条（`message_id` 即 inbox item id），不再另发
+  第二条 prompt steer —— 修「queue 副本 + steer 副本都会物化」的重复投递；PATCH 失败回退 prompt-steer。
+- notify 的 promote 窗口默认 300s → 60s；入队成功即起 detached `dia msg promote-soon <id>` 准点唤醒
+  （不再等 `msg-upkeep` 300s 节拍，实测 dws-hub 通知创建→会话可见 median 8.8min / p90 10.8min）。
+  `DIA_MSG_PROMOTE_AFTER_MS` 仍可覆盖；`--no-wake` 不参与。
+- 测试：`tests/msg-promote-inbox.test.ts`（PATCH 行/无第二条 prompt/message_id 保持/已消费不动）；
+  更新 msg-queue-unfreeze 既有断言到新契约；guide/msg + msg --help 同步（默认 60s + 原地 steer）。
 
 ## 0.10.0 — 2026-12-29
 

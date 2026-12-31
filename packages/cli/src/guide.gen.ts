@@ -193,7 +193,7 @@ dia kb lint [--stale-days 90] [--strict]   # 结构检查；--strict 有问题�
 | \`question\` | **立即唤醒**（\`resume:true\`） | 对方在等你回话，值得烧一轮 token |
 | \`handoff\` | **立即唤醒**（\`resume:true\`） | 交接，对方要接手动作 |
 | \`reply\` | **立即唤醒**（\`resume:true\`） | 答复对方的问题/请求：等答复的一方要接着动作（不想唤醒用 \`--no-wake\`） |
-| \`notify\` | 只入队（\`resume:false\` + \`delivery:queue\`） | 只是告知，等对方下次开工自己读；⚠️ **可能与你自己的下一条输入同批出现**（实测：入队 4 分钟后被同一 turn 带进来，见 #300）；入队超过 \`DIA_MSG_PROMOTE_AFTER_MS\`（默认 5 分钟）仍未消费 → 自动强制唤醒一次（\`wake_by=promote\`），不会永久躺着 |
+| \`notify\` | 只入队（\`resume:false\` + \`delivery:queue\`） | 只是告知，等对方下次开工自己读；⚠️ **可能与你自己的下一条输入同批出现**（实测：入队 4 分钟后被同一 turn 带进来，见 #300）；入队超过 \`DIA_MSG_PROMOTE_AFTER_MS\`（默认 60s）仍未消费 → 自动强制唤醒一次（\`wake_by=promote\`，opencode 2.7 走 inbox PATCH 原地改 \`delivery=steer\`，同一条消息不重复投），入队成功即起 promote-soon 定时、不必等 \`msg-upkeep\` 节拍 |
 
 补充规则（优先级：**显式覆盖 > kind 规则 > \`--requires-reply\` 兜底**）：
 
@@ -218,7 +218,7 @@ dia kb lint [--stale-days 90] [--strict]   # 结构检查；--strict 有问题�
 - **需要唤醒**的消息（\`question\` / \`handoff\` / \`reply\` / \`--requires-reply\` / \`--wake\` / 已 promote）：重投上限按**时间**（TTL，默认 4h），
   **不**受 \`attempts\` 次数限制 —— 接收方忙几轮不会让急消息永久躺死；退避封顶 600s；
 - \`notify\`（只入队）：已入队后在 promote 窗口内**不重发** \`resume:false\`（避免重复排队 + 刷爆 attempts）；
-  超过 \`DIA_MSG_PROMOTE_AFTER_MS\`（默认 5min）仍未消费 → 强制唤醒一次并落 \`promoted_at\`；真正投递失败（\`E_API_*\`）维持 \`attempts < 3\` 预算；
+  超过 \`DIA_MSG_PROMOTE_AFTER_MS\`（默认 60s）仍未消费 → 强制唤醒一次并落 \`promoted_at\`（有 queue 的 \`message_id\` 时用 \`PATCH /api/session/:id/inbox/:itemId {delivery:"steer"}\` 原地唤醒，不再另发第二条 prompt；PATCH 失败回退 prompt-steer）；真正投递失败（\`E_API_*\`）维持 \`attempts < 3\` 预算；
 - 忙时的快车道：detached 短重试 \`dia msg retry-soon <id>\`（15s → 30s → 60s、±20% jitter、最多 3 轮、TTL 120s）；
   它和 \`dia job\` 共用一把 \`deliver-<id>.lock\`，**同一条消息只会被投一次**（不会 2 次 verified / 烧两份 token）；
 - **放弃要可见**：TTL 或次数预算用尽 → 事件 \`inject.exhausted\`（\`attempts\` / \`last_error\` / \`ttl_ms\`）+

@@ -15,7 +15,7 @@ import * as paths from "./paths.ts";
 import * as trace from "./trace.ts";
 import * as msgEvents from "./msg-events.ts";
 import { paneBinding, pushPointer } from "./tmux.ts";
-import { apiChannelMode, apiEligible, decideWake, deliverViaApi, type ApiFailureCode, type WakeBy } from "./msg-api.ts";
+import { apiChannelMode, apiEligible, decideWake, deliverViaApi, promoteInboxViaApi, type ApiFailureCode, type WakeBy } from "./msg-api.ts";
 
 export type Kind = "question" | "handoff" | "notify" | "reply";
 export type State = "pending" | "delivered" | "acked" | "replied" | "needs_info" | "closed" | "escalated";
@@ -37,6 +37,17 @@ const SESSION_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
 export const ACP_NOTIFY_ENTRY = "notify-acp";
 /** 短重试子命令（`dia msg retry-soon <id>`）：由 spawnRetrySoon 拉起，用户也可手动跑一次。 */
 export const RETRY_SOON_ENTRY = "retry-soon";
+/** promote 定时子命令（`dia msg promote-soon <id>`）：notify 入队后由 spawnPromoteSoon 拉起，到窗口准点唤醒。 */
+export const PROMOTE_SOON_ENTRY = "promote-soon";
+
+/** notify 入队后多久自动 promote（唤醒）——默认 60s（旧默认 300s：实测 dws-hub 通知创建→会话可见
+ *  median 8.8min / p90 10.8min，太慢）。可用 `DIA_MSG_PROMOTE_AFTER_MS` 覆盖（0 = 关闭 promote）。 */
+export function promoteWindowMs(): number {
+  const raw = process.env.DIA_MSG_PROMOTE_AFTER_MS;
+  if (raw === undefined || raw === "") return 60_000;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : 60_000;
+}
 
 /** 短重试节奏：15s → 30s → 60s（每条各自 ±20% jitter），总 TTL 120s。
  *  为什么需要：`E_API_BUSY` 之后只靠 `dia job`（300s 粒度）时，question/handoff 最坏要等数分钟才把人叫醒。 */
@@ -703,6 +714,35 @@ function tryOpencodeApi(msg: MessageV2, rec: SessionRecord, decision?: { wake: b
   const attempt = (msg.attempts || 0) + 1;
   const d = decision ?? wakeDecisionFor(msg);
   const { wake, by: wakeBy } = d;
+  // promote 原地改 inbox 项（opencode 2.7）：这条之前以 queue 进过 opencode inbox（message_id 即
+  // session_inbox item id）→ 用 PATCH delivery=steer 唤醒同一个 item。不再另发第二条 prompt steer
+  // （那条 queue 副本还在 inbox 里，之后会在 next input boundary 再物化一次 → 同一消息处理两遍）。
+  const queuedInboxId = msg.api_delivery?.delivery === "queue" ? msg.api_delivery?.message_id : undefined;
+  if (wake && msg.promoted_at && queuedInboxId) {
+    trace.fact({ event: "inject.attempted", msg_id: msg.id, thread_id: msg.thread_id, transport: "opencode-api", attempt, resume: wake });
+    const pr = promoteInboxViaApi(msg.to.session_id, queuedInboxId);
+    if (pr.ok) {
+      trace.fact({ event: "inject.verified", msg_id: msg.id, thread_id: msg.thread_id, transport: "opencode-api", attempt, resume: wake });
+      recordAttempt(msg, attempt);
+      const at = now();
+      const apply = (x: MessageV2) => {
+        if (!x.injected_at) { x.injected_at = at; x.transport = "opencode-api"; }
+        x.api_queued_at = at;
+        x.api_delivery = { resume: true, delivery: "steer", at, message_id: queuedInboxId, duration_ms: pr.duration_ms, wake_by: wakeBy };
+        x.notify = { channel: "opencode-api", reason: "woken" };
+      };
+      const hit = findIn(msg.to.session_id, msg.id);
+      if (hit && !hit.msg.legacy) { apply(hit.msg); writeAtomic(hit.path, JSON.stringify(hit.msg, null, 1) + "\n"); }
+      apply(msg);
+      try {
+        const dir = join(root(), "deliver");
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        appendFileSync(join(dir, `api-${msg.id}.log`), `${at} attempt=${attempt} transport=opencode-api resume=true(${wakeBy}) delivery=steer(patch-inbox) ok=true duration=${pr.duration_ms}ms\n`, { mode: 0o600 });
+      } catch { /* 日志不反噬投递 */ }
+      return msg;
+    }
+    appendRetryLog(msg.id, `promote inbox-patch failed code=${pr.code} → fallback prompt-steer`);
+  }
   trace.fact({ event: "inject.attempted", msg_id: msg.id, thread_id: msg.thread_id, transport: "opencode-api", attempt, resume: wake });
   const r = deliverViaApi(msg, { wake });
   logApiDelivery(msg, attempt, r, wake, wakeBy);
@@ -720,6 +760,8 @@ function tryOpencodeApi(msg: MessageV2, rec: SessionRecord, decision?: { wake: b
     msg.api_queued_at = at;
     msg.api_delivery = { resume: wake, delivery: r.delivery, at, message_id: r.message_id, duration_ms: r.duration_ms, wake_by: wakeBy };
     msg.notify = { channel: "opencode-api", reason: wake ? "woken" : "queued" };
+    // notify 只入队 → 起一个准点 promote 定时（不再等 msg-upkeep 的 300s 节拍）
+    if (!wake && msg.wake !== false && !msg.promoted_at) spawnPromoteSoon(msg);
     return msg;
   }
   const code = r.code || "E_API_EXIT";
@@ -974,6 +1016,68 @@ export async function retrySoon(
   } finally {
     releaseRetryLock(id);
   }
+}
+
+// ── promote-soon（notify 入队后准点唤醒）──────────────────────────────────────
+// 以前 promote 只在 `msg-upkeep` 的 300s 节拍里跑：入队后 5min 窗口 + 最多 5min 节拍等待 → 实测
+// dws-hub 通知「创建 → 会话可见」median 8.8min / p90 10.8min。现在入队成功即起 detached 定时，
+// 到 promoteWindowMs() 准点把这条消息唤醒；msg-upkeep 仍兜底（进程死/睡眠醒来后补跑）。
+
+/** 起一个 detached promote 定时；返回是否真的拉起（测试 kill-switch：DIA_MSG_PROMOTE_SOON=off）。 */
+export function spawnPromoteSoon(msg: MessageV2): boolean {
+  if (process.env.DIA_MSG_PROMOTE_SOON === "off") return false;
+  // 测试里不拉真子进程（会睡 60s 且与用例的 rewrite 抢跑）；要用 DIA_MSG_PROMOTE_SOON=on 显式打开。
+  if (process.env.NODE_ENV === "test" && process.env.DIA_MSG_PROMOTE_SOON !== "on") return false;
+  const hit = findIn(msg.to.session_id, msg.id);
+  const cur = hit?.msg ?? msg;
+  if (!cur.injected_at || cur.promoted_at) return false;
+  if (cur.wake === false) return false;                 // 显式 --no-wake：尊重「别叫醒」
+  if (wakeDecisionFor(cur).wake) return false;          // 已是唤醒类，无需延迟 promote
+  try {
+    const logPath = join(root(), "deliver", `api-promote-${msg.id}.log`);
+    mkdirSync(dirname(logPath), { recursive: true, mode: 0o700 });
+    const fd = openSync(logPath, "a", 0o600);
+    try {
+      const child = spawn(process.execPath, [process.argv[1], "msg", PROMOTE_SOON_ENTRY, msg.id], {
+        detached: true, stdio: ["ignore", fd, fd], cwd: process.cwd(), env: { ...process.env },
+      });
+      child.unref();
+    } finally { try { closeSync(fd); } catch { /* ignore */ } }
+  } catch (e: any) {
+    appendRetryLog(msg.id, `promote-soon spawn failed error=${String(e?.code || e).slice(0, 60)}`);
+    return false;
+  }
+  appendRetryLog(msg.id, `promote-soon scheduled after_ms=${promoteWindowMs()}`);
+  return true;
+}
+
+/** `dia msg promote-soon <id>` 的实现：睡到 promote 窗口到期，若仍未被消费就 promote（唤醒一次）。
+ *  与 retryDue 的 promote 分支同一口径：写 promoted_at → notify(wake_by=promote)。
+ *  已消费 / 已 promote / 不存在 → 直接退出（幂等，不重复投）。 */
+export async function promoteSoon(id: string, opts: { afterMs?: number } = {}): Promise<{ ok: boolean; reason?: string }> {
+  const hit = findAny(id);
+  if (!hit) return { ok: false, reason: "E_NOT_FOUND" };
+  const sid = hit.msg.to.session_id;
+  const injectedAt = Date.parse(hit.msg.injected_at || "");
+  const windowMs = opts.afterMs ?? promoteWindowMs();
+  const wait = Number.isFinite(injectedAt) ? Math.max(0, injectedAt + windowMs - Date.now()) : 0;
+  await sleepAsync(wait);
+  const fresh = findIn(sid, id)?.msg;
+  if (!fresh) return { ok: false, reason: "E_GONE" };
+  if (fresh.promoted_at) return { ok: true, reason: "already-promoted" };
+  if (fresh.delivered_at || fresh.exposed_at || fresh.acked_at) return { ok: true, reason: "already-consumed" };
+  if (fresh.wake === false) return { ok: false, reason: "E_NO_WAKE" };
+  if (wakeDecisionFor(fresh).wake) return { ok: true, reason: "already-wake" };
+  const created = Date.parse(fresh.created_at);
+  const ttlMs = Number(process.env.DIA_MSG_TTL_MS || 4 * 3600_000);
+  if (Number.isFinite(created) && Date.now() - created > ttlMs) return { ok: false, reason: "E_TTL" };
+  const at = now();
+  mutate(sid, id, (x) => { x.promoted_at = at; });
+  const target = { ...fresh, promoted_at: at } as MessageV2;
+  appendRetryLog(id, `promote-soon wake=true（入队 ${Math.round((Date.now() - (Number.isFinite(injectedAt) ? injectedAt : Date.now())) / 1000)}s 超窗）`);
+  const claimed = withDeliveryClaim(id, () => notify(target));
+  if (!claimed.ok) return { ok: false, reason: "E_CLAIMED" };
+  return { ok: claimed.value.notify?.channel === "opencode-api", reason: claimed.value.notify?.reason };
 }
 
 /** CLI `dia msg deliver --transport opencode-api`：手动重投一次，返回结果供 exit code 用。
@@ -1746,7 +1850,7 @@ export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}
   //  · 只入队 notify：promote 窗口（默认 5min）内不重发 resume:false（那是同一份排队副本，旧逻辑每 5min
   //    重投一次、20min 就把 attempts 刷到 3 耗尽，永远到不了原 30min 的 promote 窗口）；超窗改强制唤醒一次。
   const queueGraceMs = Math.max(0, Number(process.env.DIA_MSG_QUEUE_GRACE_MS ?? 10 * 60_000));
-  const promoteAfterMs = Math.max(0, Number(process.env.DIA_MSG_PROMOTE_AFTER_MS ?? 5 * 60_000));
+  const promoteAfterMs = promoteWindowMs();
   const consumed = (m: MessageV2) => Boolean(m.delivered_at || m.exposed_at || m.acked_at);
   const queuedAgeMs = (m: MessageV2) => {
     const at = m.injected_at ? Date.parse(m.injected_at) : NaN;

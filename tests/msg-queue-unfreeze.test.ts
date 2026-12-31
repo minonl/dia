@@ -70,9 +70,9 @@ describe("入队 ≠ 消费（#队列冻结）", () => {
     expect(readMsg("ses_b", id).injected_at).toBeTruthy();
     const before = lines().length;
 
-    // 模拟「宿主收了但一直没跑」：入队时间拨到 3 分钟前（< 默认 promote 5 分钟）
+    // 模拟「宿主收了但一直没跑」：入队时间拨到 3 分钟前（< promote 窗口 5 分钟，此用例显式调回旧窗口）
     rewrite("ses_b", id, (m) => { m.injected_at = new Date(Date.now() - 3 * 60_000).toISOString(); });
-    const r = run(["msg", "retry"]);
+    const r = run(["msg", "retry"], { DIA_MSG_PROMOTE_AFTER_MS: "300000" });
     expect(r.status).toBe(0);
     expect(r.stdout).not.toContain(id);
     expect(lines().length).toBe(before);            // 没有重复投递
@@ -81,7 +81,7 @@ describe("入队 ≠ 消费（#队列冻结）", () => {
     expect(m.promoted_at).toBeUndefined();
   }, 20000);
 
-  test("notify 入队超过 promote 窗口（默认 5 分钟）→ 强制 resume:true + delivery=steer，落 promoted_at（旧逻辑 20 分钟被 attempts 耗尽）", () => {
+  test("notify 入队超过 promote 窗口（默认 60s）→ 原地 PATCH inbox delivery=steer（不另发第二条 prompt，无重复副本），落 promoted_at", () => {
     const sent = run(["msg", "send", "--to", "ses_b", "--session", "ses_s", "--subject", "催", "--kind", "notify"]);
     const id = idOf(sent.stdout);
     expect(lines().at(-1)).toContain('"delivery":"queue"');
@@ -89,9 +89,10 @@ describe("入队 ≠ 消费（#队列冻结）", () => {
     const r = run(["msg", "retry"]);
     expect(r.status).toBe(0);
     expect(r.stdout).toContain(id);
-    expect(lines().at(-1)).toContain("/api/session/ses_b/prompt");
-    expect(lines().at(-1)).toContain('"resume":true');
+    // promote 走 inbox API 原地 steer（同一 item 被唤醒，不再制造第二条副本）
+    expect(lines().at(-1)).toContain("/api/session/ses_b/inbox/msg_fake0001abcdef");
     expect(lines().at(-1)).toContain('"delivery":"steer"');
+    expect(lines().filter((l) => l.includes("/api/session/ses_b/prompt") && l.includes('"resume":true')).length).toBe(0);
     const m = readMsg("ses_b", id);
     expect(m.promoted_at).toBeTruthy();
     expect(m.api_delivery.resume).toBe(true);
@@ -195,7 +196,8 @@ describe("入队 ≠ 消费（#队列冻结）", () => {
     const r = run(["msg", "retry"], { DIA_MSG_PROMOTE_AFTER_MS: "1800000" });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain(id);
-    const promoteCall = lines().filter((l) => l.includes(`/api/session/ses_b/prompt`) && l.includes('"resume":true'));
+    const promoteCall = lines().filter((l) => l.includes("/api/session/ses_b/inbox/") && l.includes('"delivery":"steer"'))
+      .concat(lines().filter((l) => l.includes("/api/session/ses_b/prompt") && l.includes('"resume":true')));
     expect(promoteCall.length).toBeGreaterThanOrEqual(1);
   }, 20000);
 });

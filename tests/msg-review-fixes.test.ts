@@ -98,7 +98,10 @@ describe("评审修复 1：ACP 子进程 spawn 失败必须落 inject.failed（�
     expect(r.stdout).toContain("notified=acp(queued)");
     const id = firstId(r.stdout);
 
-    const ok = waitFor(() => events().some((e) => e.event === "inject.failed" && e.msg_id === id));
+    // 事件先写、attempts 后落盘（两行之间有极小竞态，publish 流水线偶发红：只等事件会读到 attempts=undefined）。
+    // 等到「事件已出现 **且** attempts 已落盘」再断言。
+    const ok = waitFor(() => events().some((e) => e.event === "inject.failed" && e.msg_id === id)
+      && (readMsg("ses_spawn2", id).attempts || 0) >= 1);
     if (!ok) console.error("EVENTS:", JSON.stringify(events(), null, 1));
     expect(ok).toBe(true);
     const m = readMsg("ses_spawn2", id);

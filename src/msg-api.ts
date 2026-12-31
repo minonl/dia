@@ -6,6 +6,9 @@
 //
 // 本模块只做纯逻辑 + 一次同步 spawn；通道编排在 collab.ts 的 notify()。
 import { spawnSync } from "node:child_process";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, delimiter, join } from "node:path";
 
 /** 开关：auto（默认；只在 host=opencode 时启用）/ off（急停）/ force（忽略 host 门槛）。 */
 export type ApiMode = "auto" | "off" | "force";
@@ -60,6 +63,33 @@ export function apiEligible(
   if (!SES_RE.test(sid)) return { ok: false, reason: "E_NO_CHANNEL" };
   if (mode === "force") return { ok: true };
   return rec?.host === "opencode" ? { ok: true } : { ok: false, reason: "E_NO_CHANNEL" };
+}
+
+/**
+ * 解析 `opencode` 可执行文件：调用方 PATH 可能极简（launchd / systemd 服务只带
+ * `/opt/homebrew/bin:/usr/local/bin:~/.local/bin:fnm/default/bin`，没有 `~/.yan-agent/bin`、
+ * 也没有 `~/.opencode/bin`）→ 裸名 `opencode` 必 `E_API_SPAWN`（2026-12-28 起 dws-hub
+ * consumer 所有即发 attempt=1 全挂，只能等 5 分钟一次的 msg-upkeep 重试，实测通知延迟 median 8.8min）。
+ * 兜底常见安装位置，并优先真二进制（`~/.yan-agent/bin/opencode` 是凭据包装器软链，跳过它）。
+ * 逻辑同 observer.resolveOnPath，但不 import observer（observer → collab → msg-api，避免成环）。
+ */
+export function resolveOpencodeBin(env: Record<string, string | undefined> = process.env): string {
+  const explicit = String(env.DIA_MSG_API_BIN || "").trim();
+  if (explicit) return explicit;
+  const name = "opencode";
+  const candidates: string[] = [];
+  for (const dir of String(env.PATH || "").split(delimiter)) {
+    if (!dir) continue;
+    const p = join(dir, name);
+    try { if (existsSync(p)) candidates.push(p); } catch { /* ignore */ }
+  }
+  for (const p of [join(homedir(), ".opencode", "bin", name), join(homedir(), ".yan-agent", "bin", name)]) {
+    try { if (existsSync(p) && !candidates.includes(p)) candidates.push(p); } catch { /* ignore */ }
+  }
+  const realName = (p: string): string => { try { return basename(realpathSync(p)); } catch { return ""; } };
+  for (const p of candidates) { try { if (!lstatSync(p).isSymbolicLink()) return p; } catch { /* ignore */ } }
+  for (const p of candidates) { if (realName(p) === name) return p; }
+  return candidates[0] ?? name;
 }
 
 /** 指针要的最小消息面（不接收 body，从类型上就不可能泄漏正文）。 */
@@ -202,7 +232,7 @@ export function deliverViaApi(msg: PointerSource, opts: DeliverOptions = {}): De
   // 不传的话「resume:false 只入队」在宿主里其实是 pending steer —— 目标忙会被中途塞入，
   // 目标闲又不会自己跑（且 UI 无法再次 steer，只能先 queue 再 steer 才触发 wake）。
   const delivery: "steer" | "queue" = wake ? "steer" : "queue";
-  const bin = opts.bin || env.DIA_MSG_API_BIN || "opencode";
+  const bin = opts.bin || resolveOpencodeBin(env);
   const rawTimeout = opts.timeoutMs ?? Number(env.DIA_MSG_API_TIMEOUT_MS || 8000);
   const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 8000;
   const text = apiPointerText(msg);
@@ -229,4 +259,51 @@ export function deliverViaApi(msg: PointerSource, opts: DeliverOptions = {}): De
     duration_ms: Date.now() - started,
     text_bytes: bytes(text),
   };
+}
+
+/** PATCH /api/session/:sid/inbox/:inboxID {delivery:"steer"} 的结果分类：204/空体 → exit 0 即成功。 */
+export function classifyPromoteResult(exit: number | null, stdout: string, stderr: string, opts: ClassifyOptions = {}): { ok: true } | { ok: false; code: ApiFailureCode } {
+  if (opts.timedOut) return { ok: false, code: "E_API_TIMEOUT" };
+  if (opts.spawnError === "ENOENT" || opts.spawnError === "EACCES") return { ok: false, code: "E_API_SPAWN" };
+  if (exit === 0) return { ok: true };
+  const status = Number(/HTTP\s+(\d{3})/.exec(stdout)?.[1] ?? NaN);
+  if (status === 409) return { ok: false, code: "E_API_BUSY" };
+  if (status === 404) return { ok: false, code: "E_API_NO_SESSION" };
+  if (Number.isFinite(status)) return { ok: false, code: `E_API_HTTP_${status}` };
+  if (exit === 127 || /command not found|ENOENT/i.test(stderr)) return { ok: false, code: "E_API_SPAWN" };
+  return { ok: false, code: "E_API_EXIT" };
+}
+
+/**
+ * promote 的原地做法：把已入队（delivery=queue）的 inbox 项改成 steer。
+ * opencode 2.7 API 原话：「Change a pending inbox item's delivery mode. Steering wakes session execution.」
+ * 同一 item 被唤醒送达 —— 不再另发一条 prompt steer（那条 queue 副本还在 inbox 里，下一个 input
+ * boundary 会再物化一次 ⇒ 同一消息被处理两遍，实测 2026-12-31 台账会话 11:14:46 + 11:16:26~40）。
+ * `inboxId` = 首次 `POST .../prompt` 返回的 message_id（它同时就是 session_inbox 的 item id）。
+ */
+export function promoteInboxViaApi(
+  sessionId: string, inboxId: string,
+  opts: { bin?: string; timeoutMs?: number; env?: Record<string, string | undefined> } = {},
+): { ok: boolean; code?: ApiFailureCode; duration_ms?: number } {
+  const sid = String(sessionId ?? "");
+  const iid = String(inboxId ?? "");
+  if (!SES_RE.test(sid) || !iid) return { ok: false, code: "E_API_NO_SESSION" };
+  const env = opts.env ?? process.env;
+  const bin = opts.bin || resolveOpencodeBin(env);
+  const rawTimeout = opts.timeoutMs ?? Number(env.DIA_MSG_API_TIMEOUT_MS || 8000);
+  const timeoutMs = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 8000;
+  const started = Date.now();
+  try {
+    const res = spawnSync(
+      bin,
+      ["api", "PATCH", `/api/session/${sid}/inbox/${iid}`, "-H", "content-type: application/json", "-d", JSON.stringify({ delivery: "steer" })],
+      { encoding: "utf8", timeout: timeoutMs, env: env as Record<string, string>, maxBuffer: 4 * 1024 * 1024 },
+    );
+    const err = res.error as (NodeJS.ErrnoException & { code?: string }) | undefined;
+    const timedOut = err?.code === "ETIMEDOUT" || (!!err && res.signal === "SIGTERM");
+    const verdict = classifyPromoteResult(res.status ?? null, String(res.stdout ?? ""), String(res.stderr ?? ""), { timedOut, spawnError: err?.code });
+    return { ...verdict, duration_ms: Date.now() - started };
+  } catch {
+    return { ok: false, code: "E_API_SPAWN", duration_ms: Date.now() - started };
+  }
 }

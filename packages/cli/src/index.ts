@@ -853,6 +853,15 @@ async function msgCli(argv: string[]): Promise<number> {
     out(`${id}\tretry-soon ok=${r.ok} attempts=${r.attempts}${r.reason ? ` reason=${r.reason}` : ""}`);
     return r.ok ? 0 : 1;
   }
+  if (sub === collab.PROMOTE_SOON_ENTRY) {
+    // 内部子命令：notify 入队后由 spawnPromoteSoon 拉起，睡到 promote 窗口到期就把这条消息唤醒一次。
+    const id = positional(args)[0];
+    if (!id) { err(`usage: dia msg ${collab.PROMOTE_SOON_ENTRY} <id>`); return 2; }
+    const r = await collab.promoteSoon(id);
+    if (asJson) { out(JSON.stringify(r, null, 1)); return r.ok ? 0 : 1; }
+    out(`${id}\tpromote-soon ok=${r.ok}${r.reason ? ` reason=${r.reason}` : ""}`);
+    return r.ok ? 0 : 1;
+  }
   if (sub === "dsh") {
     const act = positional(args)[0] || "check";
     const profile = flag(args, "--profile");

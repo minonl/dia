@@ -357,6 +357,108 @@ function collabQueuedUnconsumedCheck(): Check {
   }
 }
 
+/** opencode-api 首投（attempt=1）里不算「通道故障」的失败码：
+ *  · E_API_BUSY：接收方忙（409）是正常背压，不是通道坏；
+ *  · E_API_OFF：主动急停（DIA_MSG_OPENCODE_API=off）；
+ *  · E_NO_CHANNEL：通道不适用（非 ses_* / 非 opencode host）。 */
+const API_FIRST_ATTEMPT_EXCLUDED = new Set(["E_API_BUSY", "E_API_OFF", "E_NO_CHANNEL"]);
+
+/**
+ * collab.api_first_attempt：opencode-api **首投**（attempt=1）健康度。
+ *
+ * 数据源：`<diaRoot>/collab/log/deliver-YYYYMMDD.jsonl`（`logApiDelivery` 的按天 JSONL；按 **UTC 文件名日期** 分账，
+ * 不看 mtime）。读最近 7 个 UTC 日文件做背景统计，**告警只看最近 24h**（避免历史失败把已修好的机器持续拉红）。
+ * 判定（最近 24h 内 attempt=1 行）：
+ *  · 硬配置错误 `E_API_SPAWN`（opencode 找不到 / 发送进程 PATH 缺）→ 出现 ≥1 次即 warn（不被成功率稀释）；
+ *  · 软失败（`E_API_BUSY` / `E_API_OFF` / `E_NO_CHANNEL` 不计失败）：可控样本 n≥5 且 ok 率 < 80% → warn；
+ *  · 样本 1–4 且有失败 → ok（样本不足），detail 仍写明；0 样本 → ok 并给近 7d 背景。
+ * 为什么放 doctor：`msg-upkeep` 的 job verdict 只看 exit 0（`dia msg upkeep` 恒 return 0），首投全 `E_API_SPAWN`
+ * 也照样绿（2026-12-28~31 实测事故：dws-hub 服务 PATH 缺 opencode，attempt-1 90+ 条全挂、无人看到）。
+ * 只覆盖 opencode-api 通道（其它通道不写该 JSONL）；`--core` 会排除所有 `collab*` check。
+ */
+export function apiFirstAttemptCheck(opts: { root?: string; now?: Date } = {}): Check {
+  const name = "collab.api_first_attempt";
+  try { if (!defaultMsg.status(undefined).enabled) return { name, status: "ok", detail: "dia-msg 未启用（跳过）" }; } catch { /* ignore */ }
+  const root = opts.root ?? paths.diaHome();
+  const nowMs = (opts.now ?? new Date()).getTime();
+  const dir = join(root, "collab", "log");
+  const utcDay = (ms: number) => new Date(ms).toISOString().slice(0, 10).replace(/-/g, "");
+  const todayUtc = utcDay(nowMs);
+  const cutoffUtc = utcDay(nowMs - 6 * 86400_000);
+  let files: string[] = [];
+  try { files = readdirSync(dir).filter((f) => /^deliver-\d{8}\.jsonl$/.test(f)); } catch { files = []; }
+  const rows: { ts: number | null; ok: boolean; code: string }[] = [];
+  let badLines = 0;
+  const readErrs: string[] = [];
+  for (const f of files) {
+    const d = f.slice(8, 16);
+    if (d < cutoffUtc || d > todayUtc) continue;
+    let txt = "";
+    try { txt = readFileSync(join(dir, f), "utf8"); } catch { readErrs.push(f); continue; }
+    for (const line of txt.split("\n")) {
+      const t = line.trim();
+      if (!t) continue;
+      let row: any;
+      try { row = JSON.parse(t); } catch { badLines++; continue; }
+      if (!row || typeof row !== "object" || row.attempt !== 1) continue;
+      const ok = row.ok === true;
+      const code = typeof row.code === "string" ? row.code : (ok ? "" : "E_UNKNOWN");
+      const tsN = typeof row.ts === "string" ? Date.parse(row.ts) : NaN;
+      rows.push({ ts: Number.isFinite(tsN) ? tsN : null, ok, code });
+    }
+  }
+  if (!rows.length && readErrs.length) {
+    return { name, status: "warn", detail: `投递日志读取失败：${readErrs.slice(0, 3).join("、")}${readErrs.length > 3 ? " …" : ""}（检查 ${dir} 权限）` };
+  }
+  const WINDOW = 24 * 3600_000;
+  const recent = rows.filter((r) => r.ts !== null && r.ts > nowMs - WINDOW && r.ts <= nowMs);
+  const recentEff = recent.filter((r) => r.ok || !API_FIRST_ATTEMPT_EXCLUDED.has(r.code));
+  const n = recentEff.length;
+  const minN = Math.max(1, Number(process.env.DIA_API_FIRST_ATTEMPT_MIN || 5) || 5);
+  const okN = recentEff.filter((r) => r.ok).length;
+  const hard = recent.filter((r) => !r.ok && r.code === "E_API_SPAWN");
+  const tally = (codes: string[]) => {
+    const m = new Map<string, number>();
+    for (const c of codes) m.set(c, (m.get(c) ?? 0) + 1);
+    return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+  };
+  const failTop = tally(recentEff.filter((r) => !r.ok).map((r) => r.code));
+  const topStr = (xs: [string, number][]) => xs.slice(0, 3).map(([c, k]) => `${c} ${k}`).join("、");
+  const bgOk = rows.filter((r) => r.ok).length;
+  const bgHard = rows.filter((r) => !r.ok && r.code === "E_API_SPAWN").length;
+  const bg = rows.length ? `近7d 首投 ${bgOk}/${rows.length}${bgHard ? `（含 E_API_SPAWN ${bgHard}）` : ""}` : "";
+  const notes = [
+    badLines ? `损坏行 ${badLines} 已忽略` : "",
+    readErrs.length ? `读取失败 ${readErrs.length} 个文件` : "",
+  ].filter(Boolean).join("；");
+  const suffix = notes ? `（${notes}）` : "";
+  const fmtTs = (ms: number) => new Date(ms).toISOString().slice(0, 16).replace("T", " ") + "Z";
+  if (hard.length) {
+    const latest = Math.max(...hard.map((r) => r.ts as number));
+    return {
+      name, status: "warn",
+      detail: `最近24h opencode-api 首投出现硬错误 E_API_SPAWN ${hard.length} 次（首投 ok ${okN}/${n}，最近 ${fmtTs(latest)}）${bg ? `；${bg}` : ""}${suffix}；`
+        + `修复：检查**发送进程**的 PATH 与 opencode 解析（DIA_MSG_API_BIN、~/.opencode/bin），定时/服务用 dia collab enable 重装；诊断 dia msg trace <id>`,
+    };
+  }
+  if (n >= minN && okN * 5 < n * 4) {
+    return {
+      name, status: "warn",
+      detail: `最近24h opencode-api 首投成功率 ${okN}/${n}（<80%${failTop.length ? `，失败：${topStr(failTop)}` : ""}）${suffix}；诊断 dia msg trace <id> / dia msg status <id>`,
+    };
+  }
+  if (!n) {
+    return { name, status: "ok", detail: `最近24h 无 opencode-api 首投样本${bg ? `（${bg}）` : ""}${suffix}` };
+  }
+  if (okN < n) {
+    return {
+      name, status: "ok",
+      detail: `最近24h opencode-api 首投 ${okN}/${n}（样本不足${n < minN ? `（<${minN}）` : "但≥80%"}${failTop.length ? `，失败 ${topStr(failTop)}` : ""}）${suffix}`,
+    };
+  }
+  return { name, status: "ok", detail: `最近24h opencode-api 首投 ${okN}/${n} 全成功${suffix}` };
+}
+
 /** exposed 扫描探针：DB 缺失/查询失败要显式可见（否则 exposed 永远 0 却不报警）。 */
 function collabExposeScanCheck(): Check {
   const name = "collab.expose_scan";
@@ -783,6 +885,7 @@ export async function run(opts: { persona?: string; core?: boolean } = {}): Prom
   checks.push(collabClaimedCheck());
   checks.push(collabExposeScanCheck());
   checks.push(collabQueuedUnconsumedCheck());
+  checks.push(apiFirstAttemptCheck());
 
   const wt = join(install, "packages/wt/bin/dia-wt");
   checks.push({ name: "wt", status: existsSync(wt) ? "ok" : "warn", detail: existsSync(wt) ? wt : "dia wt 未安装（npm 包不完整？npm i -g @minonl/dia@latest 重装）" });

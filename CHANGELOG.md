@@ -4,6 +4,18 @@
 
 ## Unreleased
 
+### fix(doctor): :bug: 新增 collab.api_first_attempt 检查（opencode-api 首投健康度）
+
+- 数据源 `collab/log/deliver-YYYYMMDD.jsonl`（按 UTC 日命名）的 `attempt===1` 行；**告警看最近 24h**，近 7d 作背景。
+  硬错误 `E_API_SPAWN` 出现 ≥1 次即 warn（不被成功率稀释）；软失败（`E_API_BUSY`/`E_API_OFF`/`E_NO_CHANNEL` 不计）
+  可控样本 n≥5 且 ok 率 <80% → warn；样本不足/0 样本 → ok 但 detail 写明。
+  `DIA_API_FIRST_ATTEMPT_MIN` 可调样本下限。`dia-msg` 未启用跳过；`--core` 自动排除 `collab*`。
+- 背景：12-28~31 dws-hub 服务 PATH 缺 opencode → 每条 `dia msg send` attempt-1 全 `E_API_SPAWN`，而
+  `msg-upkeep` job verdict 仍 `ok`、`dia doctor` 看不到。测试 `tests/doctor-api-first-attempt.test.ts`。
+- CHANGELOG 顺手归位：把此前堆在 Unreleased 的 0.11.2 / 0.11.3 条目切到各自版本段。
+
+## 0.11.3 — 2026-12-31
+
 ### fix(msg): 无 session 登记的 ses_* 会话也能被投递/重投（修 dws-hub 订阅会话 75 条通知 0 送达）
 
 - `apiEligible`：没有会话登记记录（host 未知）的 `ses_*` 不再直接判 `E_NO_CHANNEL` → 先按 id 试
@@ -13,6 +25,8 @@
 - 孤儿 escalated 分支收窄为「仅 API 通道不可用（off 等）时」的兜底；auto 模式下不存在的会话由
   API 404 → attempts 耗尽 → `exhaustMessage`（exhausted_at + 回执）明确收敛。
 - 测试：msg-api / msg-burn / msg-queue-unfreeze 断言更新 + 新增「无记录 ses_* 走 opencode-api」用例。
+
+## 0.11.2 — 2026-12-31
 
 ### fix(msg): opencode 二进制解析 + inbox PATCH 原地 promote + 准点 promote（dws-hub 通知不再 5–10 分钟才被处理）
 

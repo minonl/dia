@@ -1879,6 +1879,11 @@ export function retryDue(opts: { now?: Date; max?: number; ttlMs?: number } = {}
     for (const f of listInboxFiles(sid)) {
       const m = readJson<MessageV2>(f);
       if (!m || skipBurned(m)) continue;
+      // 新消息宽限：`send()` 写 pending → POST 首投进行中时，upkeep tick 并发扫到会抢跑再 POST 一次
+      // （2026-12-31 E2E 实测：send 05:54:48.876 attempt1、upkeep 05:54:48.929 同 msg 又 attempt1 →
+      //  宿主收到两份副本，listener 收到「重复投递」）。刚创建且还没落 attempts/injected 的短宽限跳过。
+      const createdMs = Date.parse(m.created_at);
+      if (!(m.attempts || 0) && !m.injected_at && Number.isFinite(createdMs) && nowMs - createdMs < 30_000) continue;
       const wake = wakeDecisionFor(m).wake;
       // 未送达的 escalated 消息：只要还需要唤醒，就继续投到 TTL（升级 ≠ 送达）
       if (TERMINAL.includes(m.state) && !(m.state === "escalated" && wake)) continue;
